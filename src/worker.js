@@ -11,16 +11,32 @@ async function secret(env) {
   const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode('hook:'+env.BOT_TOKEN))
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
 }
+function menu(admin) {
+  return {text:'Selamat datang di toko digital! Pilih /katalog untuk melihat file atau /riwayat untuk mengunduh ulang.',reply_markup:{keyboard:[['/katalog','/riwayat'],['/profil','/bantuan'],admin?['/terms','/admin']:['/terms']],resize_keyboard:true}}
+}
 export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if (['/','/health'].includes(url.pathname))
-      return Response.json({service:'notme',status:'ok',version:'shop1'},{headers:{'Cache-Control':'no-store'}})
+      return Response.json({service:'notme',status:'ok',version:'shop2'},{headers:{'Cache-Control':'no-store'}})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
     try {
       if (url.pathname==='/setup') {
+        if (req.method==='GET' && url.search==='?status') {
+          const cache=globalThis.caches?.default
+          const cached=await cache?.match(req)
+          if(cached) return cached
+          const me=await api(env,'getMe')
+          const info=await api(env,'getWebhookInfo')
+          const state=me.username.toLowerCase()!=='otpwhatsapp404_bot'?'wrong_bot':
+            !info.url?'missing':info.url!==origin+'/telegram'?'different':
+            info.allowed_updates?.length&&!info.allowed_updates.includes('message')?'messages_disabled':'connected'
+          const result=Response.json({state,recentError:info.last_error_date>Date.now()/1000-600,setupReady:env.SETUP_KEY?.length>=24},{headers:{'Cache-Control':'public,max-age=30'}})
+          await cache?.put(req,result.clone())
+          return result
+        }
         if (req.method==='GET') return new Response('<meta name="viewport" content="width=device-width"><title>Toko</title><form method="post"><h2>Aktifkan toko Telegram</h2><input type="password" name="key" placeholder="SETUP_KEY" required><button>Pasang webhook</button></form>',{headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; form-action 'self'; frame-ancestors 'none'"}})
         if(req.method!=='POST'||req.headers.get('Origin')!==origin||!(env.SETUP_KEY?.length>=24)||(await req.formData()).get('key')!==env.SETUP_KEY) return new Response('Akses ditolak',{status:403})
         const me=await api(env,'getMe')
@@ -29,6 +45,16 @@ export default {
         return new Response('Webhook aktif. Kirim /start ke @'+me.username)
       }
       if(req.method!=='POST'||req.headers.get('X-Telegram-Bot-Api-Secret-Token')!==key) return new Response(null,{status:403})
+      const msg=(await req.clone().json()).message
+      if(msg?.chat?.type==='private' && /^\/start(?:@otpwhatsapp404_bot)?(?:\s|$)/i.test(msg.text||'')){
+        const payload=menu(String(msg.from.id)===env.ADMIN_ID)
+        try {
+          await api(env,'sendMessage',{chat_id:msg.chat.id,...payload})
+          return new Response('ok')
+        } catch {
+          return Response.json({method:'sendMessage',chat_id:msg.chat.id,text:payload.text})
+        }
+      }
       return await env.SHOP.get(env.SHOP.idFromName('store')).fetch(req)
     } catch { return new Response('Periksa konfigurasi dan coba lagi',{status:503}) }
   }
@@ -125,7 +151,7 @@ export class Shop {
         if(!enabled) return say('Pembayaran belum aktif.')
         return call('sendInvoice',{chat_id:id,title:p.name,description:'File digital dikirim di chat ini. Baca /terms sebelum membayar.',payload:String(p.id),currency:'XTR',provider_token:'',prices:[{label:p.name,amount:p.price}],start_parameter:'item'+p.id})
       }
-      return say('Selamat datang di toko digital! Pilih /katalog untuk melihat file atau /riwayat untuk mengunduh ulang.',{reply_markup:{keyboard:[['/katalog','/riwayat'],['/profil','/bantuan'],admin?['/terms','/admin']:['/terms']],resize_keyboard:true}})
+      return call('sendMessage',{chat_id:id,...menu(admin)})
     }
     try { await handle() } catch { return new Response(null,{status:m?.successful_payment?503:200}) }
     return new Response('ok')
