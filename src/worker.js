@@ -1,3 +1,4 @@
+import {Payments,recordInvoice} from './payments.js'
 import {renderQR,uploadQR} from './qr.js'
 import {addProduct,editProduct} from './product.js'
 import { invoice } from './apiqris.js'
@@ -67,8 +68,8 @@ async function enableButtons(env,key){
 export default {
   async fetch(req,env) {
     const url = new URL(req.url)
-    if (['/','/health'].includes(url.pathname))
-      return Response.json({service:'notme',status:'ok',version:'studio5'},{headers:{'Cache-Control':'no-store'}})
+    if(url.pathname==='/health') return env.SHOP.get(env.SHOP.idFromName('store')).fetch('https://internal/health')
+    if(url.pathname==='/') return Response.json({service:'notme',status:'ok',version:'studio6'})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -135,8 +136,18 @@ export class Shop {
     this.sql.exec('CREATE TABLE IF NOT EXISTS reversed(charge TEXT PRIMARY KEY)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS amount(charge TEXT PRIMARY KEY, stars INTEGER)')
     this.sql.exec('CREATE INDEX IF NOT EXISTS buyer ON sale(uid,product,state)')
+    this.payments=new Payments(ctx.storage,env,body=>api(env,'sendMessage',body))
+  }
+  async alarm(){
+    await this.payments.tick()
   }
   async fetch(req) {
+    if(req.url==='https://internal/health'){
+      await this.payments.schedule()
+      const last=await this.payments.storage.get('qrChecked')
+      return Response.json({service:'notme',status:'ok',version:'studio6',monitor:last?'started':'ready'},
+        {headers:{'Cache-Control':'no-store'}})
+    }
     if(req.url==='https://internal/reset-draft'){
       this.sql.exec('DELETE FROM product_draft WHERE uid=?',Number(this.env.ADMIN_ID))
       return new Response('ok')
@@ -173,6 +184,8 @@ export class Shop {
     const support=this.env.SUPPORT||'Kontak admin belum diatur.'
     const enabled=this.env.ADMIN_ID && this.env.SUPPORT
     const tokenBot=this.env.BOT_TOKEN
+    const payments=this.payments
+    const sql=this.sql
     const qrisKey=this.env.APIQRIS_API_KEY
     const busy=this.busy
     const now=Date.now()
@@ -278,7 +291,10 @@ export class Shop {
             product=db('SELECT * FROM qris_item WHERE id=?',order.product)[0]
           }
           ref='BUY-'+order.ref
-          if(order.state==='new') amount=order.amount
+          if(order.state==='new'){
+            amount=order.amount
+            await payments.track(order.ref,30000)
+          }
         }else{
           const create=cmd==='/qris'
           const match=create
@@ -304,9 +320,8 @@ export class Shop {
             bill=await invoice(qrisKey,providerRef).catch(()=>{throw error})
           }
           if(order){
-            if(bill.amount!==order.amount || (order.total!==null && order.total!==bill.total) ||
-              (order.state==='paid' && bill.state!=='paid')) throw Error('Tagihan tidak sesuai')
-            db('UPDATE qris_order SET state=?,total=? WHERE ref=?',bill.state,bill.total,order.ref)
+            recordInvoice(sql,order.ref,bill)
+            await payments.track(order.ref,bill.state==='paid'?1000:15000)
           }
         } catch(error){
           const reason={
@@ -324,7 +339,7 @@ export class Shop {
           bill.state==='pending'?'💳 Total bayar  ·  Rp'+bill.total.toLocaleString('id-ID'):
             bill.status+'  ·  Rp'+bill.total.toLocaleString('id-ID'),
           ...(product?[product.name+' · '+product.qty+' unit']:[]),
-          ...(bill.state==='pending'?['Pindai QRIS dan bayar persis sesuai total di atas.']:[]),
+          ...(bill.state==='pending'?['Bayar sesuai total di atas. Konfirmasi lunas dikirim otomatis.']:[]),
           '',ref
         ].join('\n')
         const fields={chat_id:id,caption,...controls}
@@ -343,7 +358,7 @@ export class Shop {
           }
         }
         const fallback=bill.state==='pending'?'\n'+(bill.url||'Gambar belum tersedia. Coba lagi.'):''
-        return say(caption.replace('Pindai QRIS dan bayar persis sesuai total di atas.','')+fallback+
+        return say(caption.replace('Bayar sesuai total di atas. Konfirmasi lunas dikirim otomatis.','')+fallback+
           (!order && bill.url?'\n/cekqris '+ref:''),{...controls,link_preview_options:{is_disabled:true}})
       }
       if(admin && m.document && cmd==='/jual'){
@@ -381,7 +396,16 @@ export class Shop {
         if(/^@[a-zA-Z0-9_]{5,32}$/.test(support)) rows.unshift([{text:'Hubungi admin ↗',url:'https://t.me/'+support.slice(1)}])
         return page('💬 Pusat bantuan','<b>File belum sampai?</b>\nBuka Pesanan saya dan ketuk judul file untuk mengunduh ulang.\n\n<b>Kendala pembayaran?</b>\nSertakan nomor pesanan saat menghubungi admin. Jangan bagikan kode login.\n\n'+escapeHtml(support),rows)
       }
-      if(cmd==='/terms') return page('📖 Cara belanja','<b>📦  QRIS</b>\nPilih paket, ketuk Bayar pakai QRIS, bayar sesuai total lalu ketuk Cek pembayaran.\n\n<b>📁  File digital</b>\n<b>01   Pilih file</b>\nPeriksa judul dan harga di katalog.\n\n<b>02   Bayar dengan Telegram Stars</b>\nBuka tagihan, lalu konfirmasi di Telegram.\n\n<b>03   Terima file</b>\nFile dikirim ke chat ini. Jika pembayaran ganda atau pengiriman gagal, bot akan mengajukan pengembalian Stars.',[[browse],[home,help]])
+      if(cmd==='/terms') return page('📖 Cara belanja','<b>📦  QRIS</b>\nPilih paket, ketuk Bayar pakai QRIS, bayar sesuai total lalu tunggu konfirmasi otomatis.\n\n<b>📁  File digital</b>\n<b>01   Pilih file</b>\nPeriksa judul dan harga di katalog.\n\n<b>02   Bayar dengan Telegram Stars</b>\nBuka tagihan, lalu konfirmasi di Telegram.\n\n<b>03   Terima file</b>\nFile dikirim ke chat ini. Jika pembayaran ganda atau pengiriman gagal, bot akan mengajukan pengembalian Stars.',[[browse],[home,help]])
+      if(cmd==='/riwayat' && !text.includes(' ')){
+        const recent=db(`SELECT o.ref,o.state,o.total,p.name FROM qris_order o JOIN qris_item p ON p.id=o.product
+          WHERE o.uid=? AND o.total IS NOT NULL ORDER BY o.rowid DESC LIMIT 6`,id)
+        if(recent.length){
+          const labels={pending:'Menunggu',paid:'✅ Lunas',expired:'Kedaluwarsa',cancelled:'Dibatalkan'}
+          const keys=recent.map(o=>[button(o.name+' · Rp'+o.total.toLocaleString('id-ID')+' · '+labels[o.state],'/qrcek_'+o.ref)])
+          return page('🧾 Pesanan saya','<b>QRIS terbaru</b>\nKetuk pesanan untuk memeriksa status.',[...keys,[button('📁 Riwayat Stars','/riwayat 0'),home]])
+        }
+      }
       if(cmd==='/riwayat'||cmd==='/katalog'){
         const mine=cmd==='/riwayat'
         const index=Number.isInteger(n)&&n>=0&&n<1000000?n:0

@@ -9,7 +9,7 @@ Simpan API key toko dari https://app.apiqris.com/dokumentasi sebagai secret Work
 
 Di chat pribadi admin, gunakan `/qris INV-1001 25000` untuk membuat tagihan eksternal. Gunakan ID baru untuk setiap pesanan (1–48 huruf ASCII, angka, tanda minus atau garis bawah). APIQRIS menerima ID dengan awalan notme-. Nominal Rp1.000–Rp10.000.000. Bagikan tautan pembayaran dan ikuti total termasuk kode unik.
 
-Gunakan `/cekqris INV-1001` untuk melihat status terbaru. Jika permintaan gagal, cek status dan dasbor sebelum mencoba lagi. Tidak ada callback otomatis. Tagihan QRIS terpisah dari transaksi Stars, tidak membuka file atau pangkat dan tidak dihitung dalam omzet Stars.
+Gunakan `/cekqris INV-1001` untuk melihat status terbaru. Jika permintaan gagal, cek status dan dasbor sebelum mencoba lagi. Tagihan manual admin diperiksa dengan perintah tersebut. Tagihan QRIS terpisah dari transaksi Stars, tidak membuka file atau pangkat dan tidak dihitung dalam omzet Stars.
 
 Jalankan `npm ci` lalu `node --test` dengan Node.js 24 untuk pengujian lokal menggunakan SQLite dan simulasi API.
 
@@ -17,7 +17,7 @@ Jalankan `npm ci` lalu `node --test` dengan Node.js 24 untuk pengujian lokal men
 
 Di chat pribadi buka **Katalog QRIS** atau /katalogqris, pilih paket lalu ketuk **Bayar pakai QRIS**. Item tes 10 × Rp100 menghasilkan tagihan nyata minimal Rp1.000 ditambah kode unik. Semua paket QRIS terlihat oleh pembeli. Admin menambahkan barang lewat `/tambahqris 2500 2 Buku` (harga satuan, jumlah per paket, nama).
 
-Bot menyimpan UUID per pembeli, produk dan pesan katalog sebelum menghubungi APIQRIS. Ketuk ulang pada pesan yang sama untuk melihat tagihan yang sama. Untuk pesanan baru kirim /katalogqris lagi. Bayar sesuai total pada tagihan. Gunakan tombol **Cek pembayaran** untuk memperbarui status dari APIQRIS. Admin dapat memeriksa nomor BUY-… dengan /cekqris. Pemenuhan pesanan dilakukan manual setelah verifikasi. File digital dan pangkat tetap menggunakan Stars.
+Bot menyimpan UUID per pembeli, produk dan pesan katalog sebelum menghubungi APIQRIS. Ketuk ulang pada pesan yang sama untuk melihat tagihan yang sama. Untuk pesanan baru kirim /katalogqris lagi. Bayar sesuai total pada tagihan. Bot memeriksa pembayaran katalog otomatis dengan alarm Durable Object. Tombol **Cek pembayaran** tetap tersedia. Admin dapat memeriksa nomor BUY-… dengan /cekqris. Pemenuhan pesanan dilakukan manual setelah verifikasi. File digital dan pangkat tetap menggunakan Stars.
 
 ### Tambah produk lewat tombol · studio3
 
@@ -26,3 +26,9 @@ Kirim /start setelah memperbarui Worker untuk memuat ulang keyboard. Akun ADMIN_
 - **Barang QRIS** — ketik harga satuan, lalu nama. Atur jumlah per paket dengan −10, −, +, +10. Untuk Rp100, jumlah awal 10 unit agar memenuhi minimum. Jumlah ini bukan stok.
 - **File digital** — ketik harga Stars, nama, lalu unggah dokumen. Modal awal 0 Stars. Gunakan /jual bila perlu mencatat modal.
 - Ketuk **Simpan & terbitkan** lalu **Lihat produk**. Draf berlaku 30 menit sejak langkah terakhir. Membuka menu lain membatalkan draf.
+
+### Konfirmasi QRIS otomatis · studio6
+
+Worker memeriksa pesanan katalog tertunda sekitar setiap 15 detik dalam kondisi normal. Pemeriksaan memakai GET berdasarkan referensi pesanan, memvalidasi nominal dan total, kemudian mengirim konfirmasi kepada pembeli dan admin. Riwayat tersedia di Pesanan saya. Jika pembeli adalah admin, hanya satu pesan dikirim.
+
+Setelah memperbarui dari versi lama, akses /health untuk menjadwalkan pemeriksaan pesanan terdahulu. Tidak perlu callback atau private key. Tagihan admin manual dan penyerahan barang di luar Telegram tetap terpisah.
