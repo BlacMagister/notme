@@ -43,3 +43,7 @@ Simpan pasangan **live** di Cloudflare Workers → telegram404 → Settings → 
 Tanpa kedua variabel, tagihan baru tetap menggunakan APIQRIS. Konfigurasi BayarPro yang tidak lengkap atau sandbox menonaktifkan pembuatan tagihan baru. Pertahankan APIQRIS_API_KEY untuk tagihan lama. Menu Admin dan /health menunjukkan penyedia terpilih, bukan hasil autentikasi.
 
 Bot membuat QRIS melalui POST /api/v1/payment/create. Simpan reference_id untuk POST /api/v1/payment/status. Status SUCCESS memerlukan kecocokan ID dan nominal bruto. Biaya merchant tidak dikurangkan dari nominal pembeli. Tidak diperlukan callback. Jika koneksi terputus sebelum reference_id diterima, cek merchant_ref_id di dasbor sebelum membuat tagihan baru. Gunakan ID unik untuk tagihan manual di kedua layanan.
+
+### Uji nominal BayarPro · studio8
+
+BayarPro menolak paket contoh Rp1.000 dengan respons HTTP 400 pada akun ini. Paket bawaan itu disembunyikan saat menggunakan BayarPro. Admin dapat memilih Tes Rp5.000 atau Tes Rp10.000 di Katalog QRIS, lalu mengonfirmasi pembuatan invoice live. Angka tersebut adalah pilihan uji, bukan batas minimum yang sudah terverifikasi. Harga paket pelanggan tidak berubah.
