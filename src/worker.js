@@ -66,7 +66,7 @@ export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if(url.pathname==='/health') return env.SHOP.get(env.SHOP.idFromName('store')).fetch('https://internal/health')
-    if(url.pathname==='/') return Response.json({service:'notme',status:'ok',version:'studio9'})
+    if(url.pathname==='/') return Response.json({service:'notme',status:'ok',version:'studio10'})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -141,7 +141,7 @@ export class Shop {
     if(req.url==='https://internal/health'){
       await this.payments.schedule()
       const last=await this.payments.storage.get('qrChecked')
-      return Response.json({service:'notme',status:'ok',version:'studio9',gateway:ready(this.env)?'bayarpro':(this.env.BAYARPRO_API_KEY||this.env.BAYARPRO_SECRET_KEY?'incomplete':this.env.APIQRIS_API_KEY?'apiqris':'none'),monitor:last?'started':'ready'},
+      return Response.json({service:'notme',status:'ok',version:'studio10',gateway:ready(this.env)?'bayarpro':(this.env.BAYARPRO_API_KEY||this.env.BAYARPRO_SECRET_KEY?'incomplete':this.env.APIQRIS_API_KEY?'apiqris':'none'),monitor:last?'started':'ready'},
         {headers:{'Cache-Control':'no-store'}})
     }
     if(req.url==='https://internal/reset-draft'){
@@ -154,7 +154,7 @@ export class Shop {
     const cb=u.callback_query
     if(cb){
       await api(this.env,'answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{})
-      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|pangkat|upgrade_[123]|terms|bantuan|admin|produk|baru_qris|baru_file|edit_[a-f0-9-]{12}_(minus|plus|ten|less|back|next|save|cancel)|katalogqris|tes_100|bayartes_100|isi|atur|nilai_[ai]_\d{1,8}|tetap_[a-f0-9-]{36}|isiqr_\d{1,8}|saldo_\d+|bayarsaldo_\d+_\d+|histori|qrlihat_\d+|qrcek_[a-f0-9-]{36}|qrbuat_\d+|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
+      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|pangkat|upgrade_[123]|terms|bantuan|admin|produk|baru_qris|baru_file|edit_[a-f0-9-]{12}_(minus|plus|ten|less|back|next|save|cancel)|katalogqris|tes_100|bayartes_100|saldo_tes|bayarsaldo_tes_10000|isi|atur|nilai_[ai]_\d{1,8}|tetap_[a-f0-9-]{36}|isiqr_\d{1,8}|saldo_\d+|bayarsaldo_\d+_\d+|histori|qrlihat_\d+|qrcek_[a-f0-9-]{36}|qrbuat_\d+|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
     }
     const m=cb?{from:cb.from,chat:cb.message.chat,text:cb.data}:u.message, q=u.pre_checkout_query
     if(!q && (m?.chat.type!=='private'||!m.from||m.chat.id!==m.from.id)) return new Response('ok')
@@ -257,29 +257,27 @@ export class Shop {
         db('INSERT OR IGNORE INTO qris_item(source,name,price,qty) VALUES(?,?,?,?)',m.message_id,parts[3],+parts[1],+parts[2])
         return page('✅ Produk terbit',escapeHtml(parts[3])+' · Rp'+total.toLocaleString('id-ID'),[[button('Buka katalog QRIS','/katalogqris')],[addProduct]])
       }
-      const testButtons=[button('Tes Rp10.000','/tes_100')]
-      const test=admin && cb && /^\/(bayar)?tes_100$/.test(cmd)
-      if(test && cmd.startsWith('/tes_')){
-        const qty=Number(cmd.split('_')[1])
-        const total='Rp'+(qty*100).toLocaleString('id-ID')
-        return page('🧾 Tes QRIS','Item tes · '+qty+' × Rp100\n<b>Total '+total+'</b>\n\nTombol di bawah membuat tagihan nyata. Batas nominal ditentukan oleh penyedia.',[
-          [button('Buat QRIS '+total,'/bayartes_'+qty)],[button('‹ Kembali','/katalogqris')]])
-      }
+      const testButtons=[button('Item tes · Rp10.000','/tes_100')]
+      const test=admin && cb && cmd==='/bayartes_100'
+      const testDetail=admin && cb && ['/tes_100','/saldo_tes','/bayarsaldo_tes_10000'].includes(cmd)
+      if(test || testDetail) db("INSERT OR IGNORE INTO qris_item(id,name,price,qty) VALUES(-100,'Item tes',100,100)")
       if(cmd==='/katalogqris'||cmd==='/katalog'){
         const index=Number.isInteger(n)&&n>=0&&n<1000000?n:0
         const items=db('SELECT * FROM qris_item WHERE id>0 AND price>=10000 ORDER BY id DESC LIMIT 6 OFFSET ?',index*5)
         const rows=items.slice(0,5).map(p=>[button(p.name+'  ·  '+p.qty+' unit  ·  '+rupiah(packagePrice(p)),'/qrlihat_'+p.id)])
         if(index) rows.push([button('‹ Sebelumnya','/katalogqris '+(index-1))])
         if(items.length>5) rows.push([button('Berikutnya ›','/katalogqris '+(index+1))])
-        if(admin && catalogProvider==='bayarpro') rows.push(testButtons)
+        if(admin) rows.push(testButtons)
         if(admin) rows.push([addProduct])
         return page('🛍 List Produk  ·  '+(index+1),'<blockquote>Saldo   <b>'+rupiah(balance(sql,id))+'</b>\n'+rank.name+'   ·   Diskon '+rank.discount+'%</blockquote>\n'+(items.length?'Pilih produk untuk melihat rincian dan cara bayar.':'Belum ada produk yang tersedia.'),[...rows,[topup,home]])
       }
-      if(cb && /^(\/qrlihat_|\/saldo_|\/bayarsaldo_)/.test(cmd)){
-        const p=db('SELECT * FROM qris_item WHERE id=? AND id>0 AND price>=10000',Number(cmd.split('_')[1]))[0]
+      if(testDetail || (cb && /^\/(qrlihat|saldo|bayarsaldo)_\d+/.test(cmd))){
+        const p=testDetail?db('SELECT * FROM qris_item WHERE id=-100')[0]:db('SELECT * FROM qris_item WHERE id=? AND id>0 AND price>=10000',Number(cmd.split('_')[1]))[0]
         if(!p) return say('Produk tidak tersedia. Harga satuan minimal Rp10.000.')
-        const total=packagePrice(p),funds=balance(sql,id)
-        const summary='<b>'+escapeHtml(p.name)+'</b>\n<blockquote>'+p.qty+' unit × '+rupiah(p.price)+(total<p.price*p.qty?'\nDiskon   −'+rupiah(p.price*p.qty-total):'')+'\nTotal   <b>'+rupiah(total)+'</b></blockquote>'
+        const total=testDetail?10000:packagePrice(p),funds=balance(sql,id)
+        const target=testDetail?'tes':p.id
+        const backToItem=testDetail?'/tes_100':'/qrlihat_'+p.id
+        const summary=testDetail?'<b>Item tes</b>\n<blockquote>Total Rp10.000</blockquote>\nQRIS membuat tagihan nyata. Saldo dipotong setelah konfirmasi.':'<b>'+escapeHtml(p.name)+'</b>\n<blockquote>'+p.qty+' unit × '+rupiah(p.price)+(total<p.price*p.qty?'\nDiskon   −'+rupiah(p.price*p.qty-total):'')+'\nTotal   <b>'+rupiah(total)+'</b></blockquote>'
         if(cmd.startsWith('/bayarsaldo_')){
           if(Number(cmd.split('_')[2])!==total) return page('Harga berubah','Buka kembali produk untuk melihat total terbaru.',[[browse]])
           const purchase=buyWithBalance(sql,id,p,cb.message.message_id,total)
@@ -288,8 +286,8 @@ export class Shop {
           return page('✅ Dibayar dengan saldo',summary+'\nSisa saldo   <b>'+rupiah(balance(sql,id))+'</b>\n<code>BUY-'+purchase.ref+'</code>',[[library,browse]])
         }
         if(cmd.startsWith('/saldo_')) return page('Konfirmasi pembayaran',summary+'\nSaldo saat ini   '+rupiah(funds)+'\n'+(funds>=total?'Sisa saldo   '+rupiah(funds-total):'Kurang   '+rupiah(total-funds)),
-          [[funds>=total?button('Konfirmasi · '+rupiah(total),'/bayarsaldo_'+p.id+'_'+total):topup],[button('‹ Kembali','/qrlihat_'+p.id)]])
-        return page('🛒 Rincian produk',summary+'\nPilih metode pembayaran',[[button('Bayar pakai QRIS','/qrbuat_'+p.id)],[button('💰 Saldo · '+rupiah(funds),'/saldo_'+p.id)],[browse]])
+          [[funds>=total?button('Konfirmasi · '+rupiah(total),'/bayarsaldo_'+target+'_'+total):topup],[button('‹ Kembali',backToItem)]])
+        return page('🛒 Rincian produk',summary+'\nPilih metode pembayaran',[[button('Bayar pakai QRIS',testDetail?'/bayartes_100':'/qrbuat_'+p.id)],[button('💰 Bayar pakai saldo · '+rupiah(funds),'/saldo_'+target)],[browse]])
       }
       const deposit=cb && cmd.startsWith('/isiqr_')
       const selected=deposit || test || cb && /^\/qrbuat_\d+$/.test(cmd)
@@ -303,7 +301,6 @@ export class Shop {
             if(deposit && (qty<10000||qty>10000000)) return say('Minimum isi saldo Rp10.000.')
             const productId=deposit||test?-qty:qty
             if(deposit) db("INSERT OR IGNORE INTO qris_item(id,name,price,qty) VALUES(?,'Isi saldo',?,1)",productId,qty)
-            if(test) db("INSERT OR IGNORE INTO qris_item(id,name,price,qty) VALUES(?,'Item tes',100,?)",productId,qty)
             if(blocked && !db('SELECT 1 FROM qris_order WHERE uid=? AND product=? AND message=?',id,productId,cb.message.message_id).length)
               return say(admin?'Lengkapi kedua kunci live BayarPro.':'Pembayaran baru belum aktif.')
             product=db('SELECT * FROM qris_item WHERE id=?',productId)[0]

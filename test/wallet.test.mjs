@@ -75,3 +75,22 @@ test('edit hanya admin, konfirmasi sekali, debit tidak ganda atau negatif',async
   assert.equal(calls.length,0)
   assert.equal(db.prepare('SELECT count(*) n FROM qris_order').get().n,1)
 })
+
+test('item tes khusus admin mendukung saldo dan tidak menagih QRIS ganda',async t=>{
+  const {send,funds,calls,db}=bot(t)
+  await send('/atur')
+  await send(first(await send('25000',1,5,false)))
+  const item=await send('/tes_100')
+  const buttons=item.reply_markup.inline_keyboard.flat()
+  const wallet=buttons.find(b=>b.text.includes('Bayar pakai saldo')).callback_data
+  const confirm=first(await send(wallet))
+  await send(confirm,2)
+  assert.equal(db.prepare('SELECT count(*) n FROM qris_order').get().n,0)
+  assert.equal(funds(1),25000)
+  assert.match((await send(confirm)).text,/Sisa saldo.*Rp15.000/)
+  await send(confirm)
+  await send(first(item))
+  assert.equal(funds(1),15000)
+  assert.equal(calls.length,0)
+  assert.equal(db.prepare('SELECT count(*) n FROM qris_order').get().n,1)
+})
