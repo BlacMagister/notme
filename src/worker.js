@@ -1,7 +1,7 @@
-import {Payments,recordInvoice} from './payments.js'
+import {Payments,recordInvoice,gatewayFor} from './payments.js'
 import {renderQR,uploadQR} from './qr.js'
 import {addProduct,editProduct} from './product.js'
-import { invoice } from './apiqris.js'
+const catalogProvider='apiqris'
 
 const ranks=[
   {name:'Member',price:0,discount:0},
@@ -282,8 +282,8 @@ export class Shop {
             if(!product) return say('Barang tidak tersedia.')
             const message=cb.message.message_id
             // Persist the request identity before the first network call.
-            db('INSERT OR IGNORE INTO qris_order(ref,uid,product,message,amount) VALUES(?,?,?,?,?)',
-              crypto.randomUUID(),id,product.id,message,product.price*product.qty)
+            db('INSERT OR IGNORE INTO qris_order(ref,uid,product,message,amount,provider) VALUES(?,?,?,?,?,?)',
+              crypto.randomUUID(),id,product.id,message,product.price*product.qty,catalogProvider)
             order=db('SELECT * FROM qris_order WHERE uid=? AND product=? AND message=?',id,product.id,message)[0]
           }else{
             order=db('SELECT * FROM qris_order WHERE uid=? AND ref=?',id,cmd.slice(7))[0]
@@ -311,13 +311,13 @@ export class Shop {
         if(order) busy.add(ref)
         let bill
         try {
-          const providerRef='notme-'+ref
+          const invoice=gatewayFor(payments.env,order?.provider ?? 'apiqris')
           try {
-            bill=await invoice(qrisKey,providerRef,amount)
+            bill=await invoice(ref,amount)
           } catch(error){
             // An interrupted POST may already have created the invoice.
             if(!order || amount===undefined || [400,401,402,403,429].includes(error.status)) throw error
-            bill=await invoice(qrisKey,providerRef).catch(()=>{throw error})
+            bill=await invoice(ref).catch(()=>{throw error})
           }
           if(order){
             recordInvoice(sql,order.ref,bill)

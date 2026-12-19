@@ -1,4 +1,10 @@
-import {invoice} from './apiqris.js'
+import {invoice as apiqris} from './apiqris.js'
+
+export function gatewayFor(env,provider){
+  if(provider==='apiqris' && env.APIQRIS_API_KEY)
+    return (ref,amount)=>apiqris(env.APIQRIS_API_KEY,'notme-'+ref,amount)
+  throw Error('Penyedia pembayaran belum tersedia')
+}
 
 export function recordInvoice(sql,ref,bill){
   // Use the current row, since an automatic check and a button press can overlap.
@@ -15,6 +21,9 @@ export class Payments {
     this.env=env
     this.send=send
     this.sql=storage.sql
+    // Preserve the original gateway for invoices issued before the migration.
+    if(!this.sql.exec('PRAGMA table_info(qris_order)').toArray().some(c=>c.name==='provider'))
+      this.sql.exec("ALTER TABLE qris_order ADD COLUMN provider TEXT NOT NULL DEFAULT 'apiqris'")
     this.sql.exec(`CREATE TABLE IF NOT EXISTS qr_watch(
       ref TEXT PRIMARY KEY,due INTEGER,attempts INTEGER DEFAULT 0,
       buyer INTEGER DEFAULT 0,admin INTEGER DEFAULT 0)`)
@@ -39,14 +48,14 @@ export class Payments {
   }
   async tick(){
     if(!this.env.APIQRIS_API_KEY) return
-    const rows=this.sql.exec(`SELECT w.*,o.uid,o.state,o.amount,o.total,p.name,p.qty
+    const rows=this.sql.exec(`SELECT w.*,o.provider,o.uid,o.state,o.amount,o.total,p.name,p.qty
       FROM qr_watch w JOIN qris_order o ON o.ref=w.ref JOIN qris_item p ON p.id=o.product
       WHERE w.due<=? ORDER BY w.due LIMIT 10`,Date.now()).toArray()
     for(const row of rows){
       let due=null,attempts=0
       try{
         if(row.state!=='paid'){
-          const bill=await invoice(this.env.APIQRIS_API_KEY,'notme-BUY-'+row.ref)
+          const bill=await gatewayFor(this.env,row.provider)('BUY-'+row.ref)
           recordInvoice(this.sql,row.ref,bill)
           row.total=bill.total
           row.state=bill.state
