@@ -93,3 +93,26 @@ test('paket tes, pengulangan tombol, akses admin dan harga katalog',async t=>{
   await send('/qrbuat_2',1,true)
   assert.equal(orders[2].amount,5000)
 })
+
+test('QR langsung diunggah dengan nominal resmi setelah POST terputus',async t=>{
+  const {shop}=setup({APIQRIS_API_KEY:'test'})
+  let form,ref
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if(url.endsWith('/sendPhoto')) form=opts.body
+    if(url.includes('api.telegram.org')) return Response.json({ok:true})
+    if(opts.method==='POST'){
+      ref=JSON.parse(opts.body).order_id
+      throw Error('timeout')
+    }
+    assert.ok(url.endsWith('/'+ref))
+    return Response.json({data:{ref_id:ref,status:'pending',amount:'1000',total_amount:'1078',
+      qris_content:'000201SIMULASI',pay_url:'https://example.org/pay/test'}})
+  })
+  await shop.fetch({json:async()=>({callback_query:{id:'cb',from:{id:2},data:'/qrbuat_1',
+    message:{chat:{id:2,type:'private'},message_id:50}}})})
+  assert.match(form.get('caption'),/Rp1\.078/)
+  assert.doesNotMatch(form.get('caption'),/https/)
+  assert.match(form.get('reply_markup'),/qrcek_/)
+  assert.equal(form.get('photo').type,'image/png')
+  assert.deepEqual([...new Uint8Array(await form.get('photo').arrayBuffer()).slice(0,4)],[137,80,78,71])
+})

@@ -1,3 +1,4 @@
+import {renderQR,uploadQR} from './qr.js'
 import {addProduct,editProduct} from './product.js'
 import { invoice } from './apiqris.js'
 
@@ -67,7 +68,7 @@ export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if (['/','/health'].includes(url.pathname))
-      return Response.json({service:'notme',status:'ok',version:'studio3'},{headers:{'Cache-Control':'no-store'}})
+      return Response.json({service:'notme',status:'ok',version:'studio4'},{headers:{'Cache-Control':'no-store'}})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -171,6 +172,7 @@ export class Shop {
     const deliver=p=>call('sendDocument',{chat_id:id,document:p.file,caption:"404  /  KOLEKSI\n"+p.name+"\n\nUnduh ulang lewat /riwayat.",protect_content:true})
     const support=this.env.SUPPORT||'Kontak admin belum diatur.'
     const enabled=this.env.ADMIN_ID && this.env.SUPPORT
+    const tokenBot=this.env.BOT_TOKEN
     const qrisKey=this.env.APIQRIS_API_KEY
     const busy=this.busy
     const now=Date.now()
@@ -293,27 +295,56 @@ export class Shop {
         if(order) busy.add(ref)
         let bill
         try {
-          bill=await invoice(qrisKey,'notme-'+ref,amount)
+          const providerRef='notme-'+ref
+          try {
+            bill=await invoice(qrisKey,providerRef,amount)
+          } catch(error){
+            // An interrupted POST may already have created the invoice.
+            if(!order || amount===undefined || [400,401,402,403,429].includes(error.status)) throw error
+            bill=await invoice(qrisKey,providerRef).catch(()=>{throw error})
+          }
           if(order){
             if(bill.amount!==order.amount || (order.total!==null && order.total!==bill.total) ||
               (order.state==='paid' && bill.state!=='paid')) throw Error('Tagihan tidak sesuai')
             db('UPDATE qris_order SET state=?,total=? WHERE ref=?',bill.state,bill.total,order.ref)
           }
-        } catch {
-          if(order) return say('Belum bisa memverifikasi '+ref+'. Coba lagi dengan tombol di bawah.',controls)
-          return say('Tagihan belum bisa diverifikasi. Cek ID, nominal, dan dasbor APIQRIS sebelum membuat tagihan baru.\n/cekqris '+ref)
+        } catch(error){
+          const reason={
+            400:'Periksa nominal dan ID pesanan.',
+            401:'Periksa secret APIQRIS_API_KEY.',
+            402:'Isi saldo biaya layanan APIQRIS.',
+            403:'Akses ditolak. Periksa izin toko APIQRIS.',
+            429:'Terlalu banyak permintaan. Tunggu sebentar.'
+          }[error.status]
+          const detail=admin?'\n'+(reason||'Periksa tagihan di dasbor APIQRIS.')+
+            (error.status?' (HTTP '+error.status+')':''):'\nHubungi admin jika kendala berlanjut.'
+          return say('Tagihan belum bisa diverifikasi. Jangan bayar dulu.\n'+ref+detail,controls)
         } finally { if(order) busy.delete(ref) }
         const caption=[
-          ...(product?[product.name+' · '+product.qty+' × Rp'+product.price]:[]),
-          '🧾  404 STUDIO  ·  QRIS',ref,'',bill.state==='paid'?'✅ Lunas':'◷ '+bill.status,
-          'Total termasuk kode unik: Rp'+bill.total.toLocaleString('id-ID'),
-          ...(bill.url?(order?[bill.url]:[bill.url,'/cekqris '+ref]):[])
+          bill.state==='pending'?'💳 Total bayar  ·  Rp'+bill.total.toLocaleString('id-ID'):
+            bill.status+'  ·  Rp'+bill.total.toLocaleString('id-ID'),
+          ...(product?[product.name+' · '+product.qty+' unit']:[]),
+          ...(bill.state==='pending'?['Pindai QRIS dan bayar persis sesuai total di atas.']:[]),
+          '',ref
         ].join('\n')
-        if((!checking || order.state==='new') && bill.photo){
-          try { return await call('sendPhoto',{chat_id:id,photo:bill.photo,caption,...controls}) }
-          catch { /* Telegram may be unable to download the QR. */ }
+        const fields={chat_id:id,caption,...controls}
+        if(bill.content){
+          try { return await uploadQR(tokenBot,renderQR(bill.content),fields) }
+          catch { /* Retry with the official image below. */ }
         }
-        return say(caption,{...controls,link_preview_options:{is_disabled:true}})
+        if(bill.photo){
+          try { return await call('sendPhoto',{...fields,photo:bill.photo}) }
+          catch {
+            try {
+              const image=await fetch(bill.photo,{redirect:'error',signal:AbortSignal.timeout(8000)})
+              if(image.ok && image.headers.get('content-type')?.startsWith('image/png'))
+                return await uploadQR(tokenBot,await image.arrayBuffer(),fields)
+            } catch { /* Keep the payment page available. */ }
+          }
+        }
+        const fallback=bill.state==='pending'?'\n'+(bill.url||'Gambar belum tersedia. Coba lagi.'):''
+        return say(caption.replace('Pindai QRIS dan bayar persis sesuai total di atas.','')+fallback+
+          (!order && bill.url?'\n/cekqris '+ref:''),{...controls,link_preview_options:{is_disabled:true}})
       }
       if(admin && m.document && cmd==='/jual'){
         const match=text.match(/^\/jual (\d{1,4}) (\d{1,5}) (.{1,32})$/u)
