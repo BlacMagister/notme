@@ -1,6 +1,22 @@
 {
-  "name": "notme",
+  "name": "telegram404",
   "main": "src/worker.js",
   "compatibility_date": "2025-04-01",
-  "workers_dev": true
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SHOP",
+        "class_name": "Shop"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "Shop"
+      ]
+    }
+  ]
 }
