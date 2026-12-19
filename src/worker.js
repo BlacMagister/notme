@@ -1,3 +1,11 @@
+import { invoice } from './apiqris.js'
+
+const ranks=[
+  {name:'Member',price:0,discount:0},
+  {name:'Silver',price:50,discount:5},
+  {name:'Gold',price:100,discount:10},
+  {name:'Platinum',price:200,discount:20}
+]
 const origin = 'https://telegram404.siapakitee.workers.dev'
 async function api(env, method, body = {}) {
   const r = await fetch('https://api.telegram.org/bot'+env.BOT_TOKEN+'/'+method, {
@@ -23,7 +31,7 @@ const card=(title,body,rows)=>({
   reply_markup:{inline_keyboard:rows}
 })
 function menu(admin,name){
-  const rows=[[browse],[library,button('👤 Profil','/profil')],[help,button('📖 Cara belanja','/terms')]]
+  const rows=[[browse,button('🏅 Pangkat','/pangkat')],[library,button('👤 Profil','/profil')],[help,button('📖 Cara belanja','/terms')]]
   if(admin) rows.push([button('⚙️ Kelola toko','/admin')])
   return card('STUDIO','Selamat datang, <b>'+escapeHtml(name||'teman')+'</b>.\n\nTemukan file digital di katalog. Semua pembelianmu tersimpan di <b>Pesanan saya</b> dan bisa diunduh lagi kapan saja.',rows)
 }
@@ -113,7 +121,7 @@ export class Shop {
     const cb=u.callback_query
     if(cb){
       await api(this.env,'answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{})
-      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|terms|bantuan|admin|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
+      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|pangkat|upgrade_[123]|terms|bantuan|admin|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
     }
     const m=cb?{from:cb.from,chat:cb.message.chat,text:cb.data}:u.message, q=u.pre_checkout_query
     if(!q && (m?.chat.type!=='private'||!m.from)) return new Response('ok')
@@ -124,11 +132,23 @@ export class Shop {
     const say=(text,extra={})=>call('sendMessage',{chat_id:id,text,...extra})
     const show=payload=>cb?call('editMessageText',{chat_id:id,message_id:cb.message.message_id,...payload}):call('sendMessage',{chat_id:id,...payload})
     const page=(title,body,rows=[[home]])=>show(card(title,body,rows))
-    const item=n=>db('SELECT * FROM item WHERE id=?',n)[0]
+    // Negative product IDs represent rank upgrades. Refunds remove their contribution.
+    const credit=db("SELECT coalesce(sum(stars),0) AS total FROM sale JOIN amount USING(charge) WHERE uid=? AND product<0 AND state='sent'",id)[0].total
+    const rank=ranks.findLast(r=>r.price<=credit)
+    const discounted=price=>Math.max(1,Math.round(price*(100-rank.discount)/100))
+    const item=n=>{
+      if(n<0){
+        const r=ranks[-n]
+        return r && {id:n,name:'Pangkat '+r.name,active:r.price>credit,price:r.price-credit}
+      }
+      const p=db('SELECT * FROM item WHERE id=?',n)[0]
+      return p && {...p,price:discounted(p.price)}
+    }
     const owned=n=>db("SELECT id,state FROM sale WHERE uid=? AND product=? AND state IN ('paid','sent')",id,n)[0]
     const deliver=p=>call('sendDocument',{chat_id:id,document:p.file,caption:"404  /  KOLEKSI\n"+p.name+"\n\nUnduh ulang lewat /riwayat.",protect_content:true})
     const support=this.env.SUPPORT||'Kontak admin belum diatur.'
     const enabled=this.env.ADMIN_ID && this.env.SUPPORT
+    const qrisKey=this.env.APIQRIS_API_KEY
     const busy=this.busy
     const now=Date.now()
     const checkout=n=>db('SELECT * FROM checkout WHERE uid=? AND product=?',id,n)[0]
@@ -136,7 +156,7 @@ export class Shop {
       if(q){
         const p=item(Number(q.invoice_payload.split(':')[0])||0)
         const order=p&&checkout(p.id)
-        const ok=!!(enabled&&p?.active&&q.currency==='XTR'&&p.price===q.total_amount&&!owned(p.id)
+        const ok=!!(enabled&&p?.active&&q.currency==='XTR'&&p.price===q.total_amount&&(p.id<0||!owned(p.id))
           &&order&&order.token===q.invoice_payload&&order.expires>now
           &&(order.query===q.id||order.locked<=now))
         if(ok) db('UPDATE checkout SET query=?,locked=? WHERE uid=? AND product=?',q.id,now+120000,id,p.id)
@@ -155,11 +175,16 @@ export class Shop {
         try {
           const p=item(Number(pay.invoice_payload.split(':')[0])||0)
           db('INSERT OR IGNORE INTO amount VALUES(?,?)',charge,pay.total_amount)
+          const verified=p && checkout(p.id)?.token===pay.invoice_payload
           db('DELETE FROM checkout WHERE uid=? AND product=? AND token=?',id,p?.id||0,pay.invoice_payload)
-          const reject=!p?.active||pay.currency!=='XTR'||pay.total_amount!==p.price||owned(p.id)
+          const reject=!verified||!p?.active||pay.currency!=='XTR'||pay.total_amount!==p.price||(p.id>0&&owned(p.id))
           db('INSERT OR IGNORE INTO sale(uid,product,charge,state) VALUES(?,?,?,?)',id,p?.id||0,charge,reject?'returning':'paid')
           const row=db('SELECT * FROM sale WHERE charge=?',charge)[0]
           if(row.uid!==id||row.product!==(p?.id||0)) return
+          if(row.state==='paid' && p.id<0){
+            db("UPDATE sale SET state='sent' WHERE charge=?",charge)
+            return say(p.name+' aktif permanen. Diskon '+ranks[-p.id].discount+'% otomatis berlaku di katalog.').catch(()=>{})
+          }
           if(row.state==='paid'){
             try {
               await deliver(p)
@@ -182,6 +207,28 @@ export class Shop {
       const text=shortcuts.get(input)||input
       const cmd=text.split(' ')[0]
       const n=Number(text.split(' ')[1])||0
+      if(admin && (cmd==='/qris'||cmd==='/cekqris')){
+        if(!qrisKey) return say('Atur secret APIQRIS_API_KEY di Cloudflare Workers.')
+        const create=cmd==='/qris'
+        const match=create
+          ? text.match(/^\/qris ([A-Za-z0-9_-]{1,48}) (\d{1,8})$/)
+          : text.match(/^\/cekqris ([A-Za-z0-9_-]{1,48})$/)
+        const amount=create?Number(match?.[2]):undefined
+        if(!match || (create && !(amount>=1000 && amount<=10000000)))
+          return say('Gunakan /qris INV-1001 25000 atau /cekqris INV-1001. Nominal Rp1.000 sampai Rp10.000.000.')
+        const ref=match[1]
+        let bill
+        try {
+          bill=await invoice(qrisKey,'notme-'+ref,amount)
+        } catch {
+          return say('Tagihan belum bisa diverifikasi. Cek ID, nominal, dan dasbor APIQRIS sebelum membuat tagihan baru.\n/cekqris '+ref)
+        }
+        return say([
+          'QRIS · '+ref+' · '+bill.status,
+          'Total termasuk kode unik: Rp'+bill.total.toLocaleString('id-ID'),
+          ...(bill.url?[bill.url,'/cekqris '+ref]:[])
+        ].join('\n'),{link_preview_options:{is_disabled:true}})
+      }
       if(admin && m.document && cmd==='/jual'){
         const match=text.match(/^\/jual (\d{1,4}) (\d{1,5}) (.{1,32})$/u)
         if(!match||!Number(match[1])||Number(match[1])>2500) return say('Contoh keterangan file: /jual 25 10 Panduan PDF')
@@ -193,14 +240,22 @@ export class Shop {
         return page('KATALOG','Daftar produk sudah diperbarui.',[[browse],[home]])
       }
       if(admin && cmd==='/admin'){
-        const r=db("SELECT count(*) total,coalesce(sum(price),0) gross,coalesce(sum(price-cost),0) margin FROM sale JOIN item ON product=item.id WHERE state='sent'")[0]
+        const r=db("SELECT count(*) total,coalesce(sum(coalesce(stars,price)),0) gross,coalesce(sum(coalesce(stars,price)-coalesce(cost,0)),0) margin FROM sale LEFT JOIN amount USING(charge) LEFT JOIN item ON product=item.id WHERE state='sent'")[0]
         const count=db('SELECT count(*) n FROM item WHERE active=1')[0].n
-        return page('RUANG ADMIN','<b>'+count+' produk aktif</b>  ·  '+r.total+' pesanan selesai\n\nOmzet   <b>'+r.gross+' ⭐</b>\nMargin sebelum biaya   <b>'+r.margin+' ⭐</b>\n\n'+(enabled?'Pembayaran aktif':'Atur SUPPORT untuk mengaktifkan pembayaran.'),[[button('Panduan produk','/panduan')],[browse,home]])
+        return page('RUANG ADMIN','<b>'+count+' produk aktif</b>  ·  '+r.total+' pesanan selesai\n\nOmzet   <b>'+r.gross+' ⭐</b>\nMargin sebelum biaya   <b>'+r.margin+' ⭐</b>\n\n'+(enabled?'Pembayaran aktif':'Atur SUPPORT untuk mengaktifkan pembayaran.')+'\n\n<b>QRIS untuk transaksi eksternal</b>\n<code>/qris INV-1001 25000</code>\n<code>/cekqris INV-1001</code>',[[button('Panduan produk','/panduan')],[browse,home]])
       }
       if(admin&&cmd==='/panduan') return page('KELOLA PRODUK','<b>Terbitkan file</b>\nKirim dokumen dengan keterangan berisi harga, modal dalam Stars, lalu judul. Ketuk contoh untuk menyalin.\n\n<code>/jual 25 10 Panduan PDF</code>\n\n<b>Tarik dari katalog</b>\nLihat nomor produk di halaman detail. Untuk produk #1, kirim <code>/hapus 1</code>. Pembeli lama tetap bisa mengunduhnya.',[[button('‹ Ruang admin','/admin'),home]])
+      if(cmd==='/pangkat'){
+        const rows=ranks.flatMap((r,i)=>enabled&&r.price>credit?
+          [[button(r.name+' · '+(r.price-credit)+' ⭐ · diskon '+r.discount+'%','/upgrade_'+i)]]:[])
+        return page('PANGKAT','Aktif: <b>'+rank.name+'</b> · Diskon '+rank.discount+'%\n\n'+
+          ranks.slice(1).map(r=>r.name+' · '+r.price+' ⭐ · '+r.discount+'%').join('\n')+
+          '\n\nPermanen. Bayar selisih untuk naik pangkat. Harga file dibulatkan ke Stars terdekat, minimal 1 ⭐.'+
+          (enabled?'':'\nPembayaran belum dibuka.'),[...rows,[browse,home]])
+      }
       if(cmd==='/profil'){
-        const count=db("SELECT count(*) n FROM sale WHERE uid=? AND state='sent'",id)[0].n
-        return page('PROFIL','<b>'+escapeHtml(m.from.first_name||'Pengguna')+'</b>\nID Telegram  <code>'+id+'</code>\n\n'+count+' file di koleksi pribadi.',[[library],[home]])
+        const count=db("SELECT count(*) n FROM sale WHERE uid=? AND product>0 AND state='sent'",id)[0].n
+        return page('PROFIL','<b>'+escapeHtml(m.from.first_name||'Pengguna')+'</b>\nID Telegram  <code>'+id+'</code>\n\n'+count+' file di koleksi pribadi.\n'+rank.name+' · Diskon '+rank.discount+'%',[[button('🏅 Pangkat','/pangkat')],[library],[home]])
       }
       if(['/bantuan','/paysupport','/support'].includes(cmd)){
         const rows=[[library],[home]]
@@ -218,9 +273,9 @@ export class Shop {
         const keys=[],lines=[]
         for(const p of rows.slice(0,5)){
           if(mine){
-            lines.push('<b>'+escapeHtml(p.name||'File digital')+'</b>\n<code>#'+p.id+'</code>  ·  '+(statuses[p.state]||'Diproses')+(p.stars?'  ·  '+p.stars+' ⭐':''))
-            if(p.state==='sent') keys.push([button('↓ '+p.name,'/file_'+p.product)])
-          }else keys.push([button(p.name+'  ·  '+p.price+' ⭐','/lihat_'+p.id+' '+index)])
+            lines.push('<b>'+escapeHtml(p.product<0?'Pangkat '+ranks[-p.product].name:p.name||'File digital')+'</b>\n<code>#'+p.id+'</code>  ·  '+(p.product<0&&p.state==='sent'?'Upgrade berhasil':statuses[p.state]||'Diproses')+(p.stars?'  ·  '+p.stars+' ⭐':''))
+            if(p.product>0&&p.state==='sent') keys.push([button('↓ '+p.name,'/file_'+p.product)])
+          }else keys.push([button(p.name+'  ·  '+discounted(p.price)+' ⭐','/lihat_'+p.id+' '+index)])
         }
         const nav=[]
         if(index) nav.push(button('‹ Sebelumnya',cmd+' '+(index-1)))
@@ -229,9 +284,11 @@ export class Shop {
         keys.push([home,mine?help:library])
         return page(title+'   ·   '+(index+1),mine?lines.join('\n\n'):'Pilih judul untuk melihat detail dan harga dalam Telegram Stars.',keys)
       }
-      if(/^\/(lihat|beli|file)_\d+$/.test(cmd)){
-        const p=item(+cmd.split('_')[1])
-        const has=p&&owned(p.id)
+      if(/^\/(lihat|beli|file)_\d+$/.test(cmd)||/^\/upgrade_[123]$/.test(cmd)){
+        const upgrade=cmd.startsWith('/upgrade_')
+        const p=item(Number(cmd.split('_')[1])*(upgrade?-1:1))
+        if(upgrade&&!p?.active) return say('Pangkat ini sudah tercapai. Cek /pangkat.')
+        const has=!upgrade&&p&&owned(p.id)
         if(has?.state==='paid') return page('PESANAN','⏳ Pembayaran diterima. File sedang dikirim.',[[library,help],[home]])
         if(has&&cmd.startsWith('/file')) return deliver(p)
         if(has&&cmd.startsWith('/beli')) return page('SUDAH DIBELI','✅ File ini sudah ada di Pesanan saya. Unduh ulang gratis.',[[button('📥 Unduh ulang','/file_'+p.id)],[home]])
@@ -245,11 +302,11 @@ export class Shop {
         }
         if(!enabled) return page('PEMBAYARAN','Pembayaran belum dibuka.',[[home,help]])
         const previous=checkout(p.id)
-        if(previous&&(previous.expires>now||previous.locked>now)) return say('🧾 Tagihan aktif untuk '+p.name+'. Gunakan tagihan sebelumnya. Jika belum dibayar, tagihan berlaku 15 menit sejak dibuat.')
-        const token=p.id+':'+crypto.randomUUID()
+        if(previous&&(previous.locked>now||(previous.expires>now&&previous.token.split(':')[2]===String(p.price)))) return say('🧾 Tagihan aktif untuk '+p.name+'. Gunakan tagihan sebelumnya. Jika belum dibayar, tagihan berlaku 15 menit sejak dibuat.')
+        const token=p.id+':'+crypto.randomUUID()+':'+p.price
         db('INSERT OR REPLACE INTO checkout VALUES(?,?,?,?,NULL,0)',id,p.id,token,now+900000)
         try {
-          return await call('sendInvoice',{chat_id:id,title:p.name,description:'Berlaku 15 menit. Saldo Stars dipotong saat pembayaran berhasil. File dikirim ke chat ini setelah pembayaran. Unduh ulang melalui Pesanan saya. Ketentuan /terms.',payload:token,currency:'XTR',provider_token:'',prices:[{label:p.name,amount:p.price}],start_parameter:'item'+p.id})
+          return await call('sendInvoice',{chat_id:id,title:p.name,description:upgrade?'Upgrade permanen. Diskon '+ranks[-p.id].discount+'% untuk file di katalog. Tagihan berlaku 15 menit.':'Berlaku 15 menit. Saldo Stars dipotong saat pembayaran berhasil. File dikirim ke chat ini setelah pembayaran. Unduh ulang melalui Pesanan saya. Ketentuan /terms.',payload:token,currency:'XTR',provider_token:'',prices:[{label:p.name,amount:p.price}],start_parameter:'item'+p.id})
         } catch {
           db('DELETE FROM checkout WHERE token=? AND uid=? AND product=? AND query IS NULL',token,id,p.id)
           return say('Tagihan gagal dibuat. Silakan coba lagi lewat katalog.')
