@@ -11,14 +11,37 @@ async function secret(env) {
   const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode('hook:'+env.BOT_TOKEN))
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
 }
-function menu(admin) {
-  return {text:'Selamat datang di toko digital! Pilih /katalog untuk melihat file atau /riwayat untuk mengunduh ulang.',reply_markup:{keyboard:[['/katalog','/riwayat'],['/profil','/bantuan'],admin?['/terms','/admin']:['/terms']],resize_keyboard:true}}
+const escapeHtml=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const button=(text,callback_data)=>({text,callback_data})
+const home=button('‹ Beranda','/home')
+const browse=button('Jelajahi katalog','/katalog')
+const library=button('Koleksi saya','/riwayat')
+const help=button('Bantuan','/bantuan')
+const card=(title,body,rows)=>({
+  text:'<b>404  /  '+title+'</b>\n\n'+body,
+  parse_mode:'HTML',link_preview_options:{is_disabled:true},
+  reply_markup:{inline_keyboard:rows}
+})
+function menu(admin,name){
+  const rows=[[browse],[library,button('Profil','/profil')],[help,button('Cara belanja','/terms')]]
+  if(admin) rows.push([button('Kelola toko','/admin')])
+  return card('STUDIO','Selamat datang, <b>'+escapeHtml(name||'teman')+'</b>.\n\nTemukan file digital di katalog. Semua pembelianmu tersimpan di <b>Koleksi saya</b> dan bisa diunduh lagi kapan saja.',rows)
+}
+const updates=['message','pre_checkout_query','callback_query']
+let checkedUntil=0
+async function enableButtons(env,key){
+  if(Date.now()<checkedUntil) return
+  const info=await api(env,'getWebhookInfo')
+  if(info.url===origin+'/telegram' && info.allowed_updates?.length && !info.allowed_updates.includes('callback_query')){
+    await api(env,'setWebhook',{url:info.url,secret_token:key,allowed_updates:[...new Set([...info.allowed_updates,...updates])]})
+  }
+  checkedUntil=Date.now()+3600000
 }
 export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if (['/','/health'].includes(url.pathname))
-      return Response.json({service:'notme',status:'ok',version:'shop2'},{headers:{'Cache-Control':'no-store'}})
+      return Response.json({service:'notme',status:'ok',version:'studio1'},{headers:{'Cache-Control':'no-store'}})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -41,18 +64,21 @@ export default {
         if(req.method!=='POST'||req.headers.get('Origin')!==origin||!(env.SETUP_KEY?.length>=24)||(await req.formData()).get('key')!==env.SETUP_KEY) return new Response('Akses ditolak',{status:403})
         const me=await api(env,'getMe')
         if(me.username.toLowerCase()!=='otpwhatsapp404_bot') return new Response('Bot tidak sesuai')
-        await api(env,'setWebhook',{url:origin+'/telegram',secret_token:key,allowed_updates:['message','pre_checkout_query']})
+        await api(env,'setWebhook',{url:origin+'/telegram',secret_token:key,allowed_updates:updates})
         return new Response('Webhook aktif. Kirim /start ke @'+me.username)
       }
       if(req.method!=='POST'||req.headers.get('X-Telegram-Bot-Api-Secret-Token')!==key) return new Response(null,{status:403})
       const msg=(await req.clone().json()).message
       if(msg?.chat?.type==='private' && /^\/start(?:@otpwhatsapp404_bot)?(?:\s|$)/i.test(msg.text||'')){
-        const payload=menu(String(msg.from.id)===env.ADMIN_ID)
+        const payload=menu(String(msg.from.id)===env.ADMIN_ID,msg.from.first_name)
+        try { await enableButtons(env,key) } catch {
+          payload.text+='\n\n/katalog · /riwayat · /profil · /bantuan'
+        }
         try {
           await api(env,'sendMessage',{chat_id:msg.chat.id,...payload})
           return new Response('ok')
         } catch {
-          return Response.json({method:'sendMessage',chat_id:msg.chat.id,text:payload.text})
+          return Response.json({method:'sendMessage',chat_id:msg.chat.id,...payload})
         }
       }
       return await env.SHOP.get(env.SHOP.idFromName('store')).fetch(req)
@@ -70,16 +96,23 @@ export class Shop {
   }
   async fetch(req) {
     const u=await req.json()
-    const m=u.message, q=u.pre_checkout_query
+    const cb=u.callback_query
+    if(cb){
+      await api(this.env,'answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{})
+      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|terms|bantuan|admin|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
+    }
+    const m=cb?{from:cb.from,chat:cb.message.chat,text:cb.data}:u.message, q=u.pre_checkout_query
     if(!q && (m?.chat.type!=='private'||!m.from)) return new Response('ok')
     const id=q?.from.id??m.from.id
     const admin=String(id)===this.env.ADMIN_ID
     const db=(s,...args)=>this.sql.exec(s,...args).toArray()
     const call=(method,data)=>api(this.env,method,data)
     const say=(text,extra={})=>call('sendMessage',{chat_id:id,text,...extra})
+    const show=payload=>cb?call('editMessageText',{chat_id:id,message_id:cb.message.message_id,...payload}):call('sendMessage',{chat_id:id,...payload})
+    const page=(title,body,rows=[[home]])=>show(card(title,body,rows))
     const item=n=>db('SELECT * FROM item WHERE id=?',n)[0]
     const owned=n=>db("SELECT id FROM sale WHERE uid=? AND product=? AND state IN ('paid','sent')",id,n)[0]
-    const deliver=p=>call('sendDocument',{chat_id:id,document:p.file,caption:p.name,protect_content:true})
+    const deliver=p=>call('sendDocument',{chat_id:id,document:p.file,caption:"404  /  KOLEKSI\n"+p.name+"\n\nUnduh ulang lewat /riwayat.",protect_content:true})
     const support=this.env.SUPPORT||'Kontak admin belum diatur.'
     const enabled=this.env.ADMIN_ID && this.env.SUPPORT
     async function handle(){
@@ -122,36 +155,65 @@ export class Shop {
         const match=text.match(/^\/jual (\d{1,4}) (\d{1,5}) (.{1,32})$/u)
         if(!match||!Number(match[1])||Number(match[1])>2500) return say('Contoh keterangan file: /jual 25 10 Panduan PDF')
         db('INSERT OR IGNORE INTO item(source,name,price,cost,file) VALUES(?,?,?,?,?)',m.message_id,match[3],+match[1],+match[2],m.document.file_id)
-        return say('Produk tersimpan. Buka /katalog.')
+        return page('PRODUK TERSIMPAN',escapeHtml(match[3])+' · '+match[1]+' ⭐',[[browse],[home]])
       }
       if(admin && cmd==='/hapus'){
         db('UPDATE item SET active=0 WHERE id=?',n)
-        return say('Katalog diperbarui. /katalog')
+        return page('KATALOG','Daftar produk sudah diperbarui.',[[browse],[home]])
       }
       if(admin && cmd==='/admin'){
         const r=db("SELECT count(*) total,coalesce(sum(price),0) gross,coalesce(sum(price-cost),0) margin FROM sale JOIN item ON product=item.id WHERE state='sent'")[0]
-        return say('Pesanan selesai '+r.total+' · Omzet '+r.gross+' ⭐ · Margin sebelum biaya '+r.margin+' ⭐\nKirim dokumen dengan keterangan /jual 25 10 Panduan PDF (harga, modal dalam Stars, nama).\n/hapus 1 untuk menarik produk #1.\n/riwayat untuk pesanan pribadi.')
+        const count=db('SELECT count(*) n FROM item WHERE active=1')[0].n
+        return page('RUANG ADMIN','<b>'+count+' produk aktif</b>  ·  '+r.total+' pesanan selesai\n\nOmzet   <b>'+r.gross+' ⭐</b>\nMargin sebelum biaya   <b>'+r.margin+' ⭐</b>\n\n'+(enabled?'Pembayaran aktif':'Atur SUPPORT untuk mengaktifkan pembayaran.'),[[button('Panduan produk','/panduan')],[browse,home]])
       }
-      if(cmd==='/profil') return say('ID Telegram kamu '+id)
-      if(['/bantuan','/paysupport','/support'].includes(cmd)) return say('Untuk kendala pembayaran, sertakan nomor pesanan dari /riwayat. '+support)
-      if(cmd==='/terms') return say('File dikirim di chat setelah pembayaran Stars. Pembelian ganda atau pengiriman gagal diproses untuk refund. Bantuan /paysupport.')
-      if(cmd==='/riwayat'){
-        const rows=db('SELECT sale.id,product,name,state FROM sale LEFT JOIN item ON product=item.id WHERE uid=? ORDER BY sale.id DESC LIMIT 20',id)
-        return say(rows.map(r=>'#'+r.id+' '+(r.name||'Produk')+' · '+r.state+(r.state==='sent'?' /file_'+r.product:'')).join('\n')||'Belum ada pesanan.')
+      if(admin&&cmd==='/panduan') return page('KELOLA PRODUK','<b>Terbitkan file</b>\nKirim dokumen dengan keterangan berisi harga, modal dalam Stars, lalu judul. Ketuk contoh untuk menyalin.\n\n<code>/jual 25 10 Panduan PDF</code>\n\n<b>Tarik dari katalog</b>\nLihat nomor produk di halaman detail. Untuk produk #1, kirim <code>/hapus 1</code>. Pembeli lama tetap bisa mengunduhnya.',[[button('‹ Ruang admin','/admin'),home]])
+      if(cmd==='/profil'){
+        const count=db("SELECT count(*) n FROM sale WHERE uid=? AND state='sent'",id)[0].n
+        return page('PROFIL','<b>'+escapeHtml(m.from.first_name||'Pengguna')+'</b>\nID Telegram  <code>'+id+'</code>\n\n'+count+' file di koleksi pribadi.',[[library],[home]])
       }
-      if(cmd==='/katalog'){
-        const page=/^\d{1,6}$/.test(text.split(' ')[1])?n:0
-        const rows=db('SELECT id,name,price FROM item WHERE active=1 ORDER BY id DESC LIMIT 21 OFFSET ?',page*20)
-        return say(rows.slice(0,20).map(p=>p.name+' · '+p.price+' ⭐ /beli_'+p.id).join('\n')+(rows.length>20?'\nLanjut ketik /katalog '+(page+1):'')||'Katalog masih kosong.')
+      if(['/bantuan','/paysupport','/support'].includes(cmd)){
+        const rows=[[library],[home]]
+        if(/^@[a-zA-Z0-9_]{5,32}$/.test(support)) rows.unshift([{text:'Hubungi admin ↗',url:'https://t.me/'+support.slice(1)}])
+        return page('BANTUAN','<b>File belum sampai?</b>\nBuka Koleksi saya dan ketuk judul file untuk mengunduh ulang.\n\n<b>Kendala pembayaran?</b>\nSertakan nomor pesanan saat menghubungi admin. Jangan bagikan kode login.\n\n'+escapeHtml(support),rows)
       }
-      if(/^\/(beli|file)_\d+$/.test(cmd)){
+      if(cmd==='/terms') return page('CARA BELANJA','<b>01   Pilih file</b>\nPeriksa judul dan harga di katalog.\n\n<b>02   Bayar dengan Telegram Stars</b>\nBuka tagihan, lalu konfirmasi di Telegram.\n\n<b>03   Terima file</b>\nFile dikirim ke chat ini. Jika pembayaran ganda atau pengiriman gagal, bot akan mengajukan pengembalian Stars.',[[browse],[home,help]])
+      if(cmd==='/riwayat'||cmd==='/katalog'){
+        const mine=cmd==='/riwayat'
+        const index=Number.isInteger(n)&&n>=0&&n<1000000?n:0
+        const rows=mine?db('SELECT sale.id,product,name,state FROM sale LEFT JOIN item ON product=item.id WHERE uid=? ORDER BY sale.id DESC LIMIT 6 OFFSET ?',id,index*5):db('SELECT id,name,price FROM item WHERE active=1 ORDER BY id DESC LIMIT 6 OFFSET ?',index*5)
+        const title=mine?'KOLEKSI SAYA':'KATALOG'
+        if(!rows.length) return page(title,index?'Halaman ini sudah berubah. Buka kembali daftar terbaru.':mine?'Koleksimu masih kosong. Setelah pembelian pertama, file dan nomor pesanan akan muncul di sini.':'Belum ada file yang diterbitkan.',[index?[button('Halaman pertama',cmd)]:mine?[browse]:admin?[button('Terbitkan produk','/panduan')]:[library],[home]])
+        const statuses={sent:'Terkirim',paid:'Diproses',returning:'Pengembalian diproses',refund:'Stars dikembalikan'}
+        const keys=[],lines=[]
+        for(const p of rows.slice(0,5)){
+          if(mine){
+            lines.push('<b>'+escapeHtml(p.name||'File digital')+'</b>\n<code>#'+p.id+'</code>  ·  '+(statuses[p.state]||'Diproses'))
+            if(p.state==='sent') keys.push([button('↓ '+p.name,'/file_'+p.product)])
+          }else keys.push([button(p.name+'  ·  '+p.price+' ⭐','/lihat_'+p.id+' '+index)])
+        }
+        const nav=[]
+        if(index) nav.push(button('‹ Sebelumnya',cmd+' '+(index-1)))
+        if(rows.length>5) nav.push(button('Berikutnya ›',cmd+' '+(index+1)))
+        if(nav.length) keys.push(nav)
+        keys.push([home,mine?help:library])
+        return page(title+'   ·   '+(index+1),mine?lines.join('\n\n'):'Pilih judul untuk melihat detail dan harga dalam Telegram Stars.',keys)
+      }
+      if(/^\/(lihat|beli|file)_\d+$/.test(cmd)){
         const p=item(+cmd.split('_')[1])
-        if(p&&owned(p.id)) return deliver(p)
-        if(!p?.active||cmd.startsWith('/file')) return say('File tidak tersedia.')
-        if(!enabled) return say('Pembayaran belum aktif.')
-        return call('sendInvoice',{chat_id:id,title:p.name,description:'File digital dikirim di chat ini. Baca /terms sebelum membayar.',payload:String(p.id),currency:'XTR',provider_token:'',prices:[{label:p.name,amount:p.price}],start_parameter:'item'+p.id})
+        const has=p&&owned(p.id)
+        if(has&&!cmd.startsWith('/lihat')) return deliver(p)
+        if(!p?.active||cmd.startsWith('/file')) return page('FILE','File ini tidak tersedia. Periksa koleksi atau hubungi admin.',[[library,help],[home]])
+        if(cmd.startsWith('/lihat')){
+          const rows=[]
+          if(has) rows.push([button('Unduh ulang','/file_'+p.id)])
+          else if(enabled) rows.push([button('Buka tagihan  ·  '+p.price+' ⭐','/beli_'+p.id)])
+          rows.push([button('‹ Katalog','/katalog '+n),button('Cara belanja','/terms')],[home])
+          return page('DETAIL   ·   #'+p.id,'<b>'+escapeHtml(p.name)+'</b>\n'+p.price+' ⭐  ·  Telegram Stars\n\n'+(has?'Sudah ada di koleksimu.':enabled?'File dikirim ke chat ini setelah pembayaran. Unduh ulang gratis dari Koleksi saya.':'Pembayaran belum dibuka.'),rows)
+        }
+        if(!enabled) return page('PEMBAYARAN','Pembayaran belum dibuka.',[[home,help]])
+        return call('sendInvoice',{chat_id:id,title:p.name,description:'404 Studio · File dikirim ke chat ini setelah pembayaran. Unduh ulang melalui Koleksi saya. Ketentuan /terms.',payload:String(p.id),currency:'XTR',provider_token:'',prices:[{label:p.name,amount:p.price}],start_parameter:'item'+p.id})
       }
-      return call('sendMessage',{chat_id:id,...menu(admin)})
+      return show(menu(admin,m.from.first_name))
     }
     try { await handle() } catch { return new Response(null,{status:m?.successful_payment?503:200}) }
     return new Response('ok')
