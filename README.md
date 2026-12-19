@@ -12,3 +12,9 @@ Di chat pribadi admin, gunakan `/qris INV-1001 25000` untuk membuat tagihan ekst
 Gunakan `/cekqris INV-1001` untuk melihat status terbaru. Jika permintaan gagal, cek status dan dasbor sebelum mencoba lagi. Tidak ada callback otomatis. Tagihan QRIS terpisah dari transaksi Stars, tidak membuka file atau pangkat dan tidak dihitung dalam omzet Stars.
 
 Jalankan `node --test` dengan Node.js 24 untuk pengujian lokal menggunakan SQLite dan simulasi API.
+
+### Katalog QRIS admin
+
+Buka /katalogqris di chat pribadi admin. Paket tes berisi 10 unit × Rp100 untuk memenuhi minimum Rp1.000. Ketuk paket untuk membuat tagihan **nyata** beserta gambar QR dan tautan bayar. Jika gambar gagal terkirim, gunakan tautan. Bayar sesuai total dari APIQRIS termasuk kode unik.
+
+Tambahkan barang eksternal dengan `/tambahqris 2500 2 Buku` (harga satuan, jumlah per paket, nama). Satu paket pada satu pesan katalog memakai ID yang sama saat diketuk ulang. Kirim /katalogqris lagi untuk pesanan baru. Katalog file digital tetap memakai Stars.

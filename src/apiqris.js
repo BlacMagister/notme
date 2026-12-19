@@ -27,6 +27,9 @@ export async function invoice(key, ref, amount) {
     if (url.origin !== base || url.username || url.password || !url.pathname.startsWith('/pay/'))
       throw Error('URL pembayaran tidak valid')
     result.url = url.href
+    if (typeof data.qr_image_url === 'string' &&
+        /^https:\/\/app\.apiqris\.com\/api\/public\/invoices\/[a-zA-Z0-9-]+\/qr\.png$/.test(data.qr_image_url))
+      result.photo = data.qr_image_url
   }
   return result
 }
