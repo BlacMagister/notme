@@ -12,7 +12,7 @@ export async function invoice(key, ref, amount) {
     method: create?'POST':'GET',
     headers: {'x-api-key':key.trim(), 'Content-Type':'application/json'},
     body: create?JSON.stringify({order_id:ref,amount}):undefined,
-    redirect:'error',
+    redirect:'manual',
     signal:AbortSignal.timeout(10000)
   })
   if (!response.ok) throw Object.assign(Error('APIQRIS'),{status:response.status})

@@ -68,7 +68,7 @@ export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if (['/','/health'].includes(url.pathname))
-      return Response.json({service:'notme',status:'ok',version:'studio4'},{headers:{'Cache-Control':'no-store'}})
+      return Response.json({service:'notme',status:'ok',version:'studio5'},{headers:{'Cache-Control':'no-store'}})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -336,7 +336,7 @@ export class Shop {
           try { return await call('sendPhoto',{...fields,photo:bill.photo}) }
           catch {
             try {
-              const image=await fetch(bill.photo,{redirect:'error',signal:AbortSignal.timeout(8000)})
+              const image=await fetch(bill.photo,{redirect:'manual',signal:AbortSignal.timeout(8000)})
               if(image.ok && image.headers.get('content-type')?.startsWith('image/png'))
                 return await uploadQR(tokenBot,await image.arrayBuffer(),fields)
             } catch { /* Keep the payment page available. */ }

@@ -98,6 +98,7 @@ test('QR langsung diunggah dengan nominal resmi setelah POST terputus',async t=>
   const {shop}=setup({APIQRIS_API_KEY:'test'})
   let form,ref
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if(!url.endsWith('answerCallbackQuery')) assert.equal(opts.redirect,'manual')
     if(url.endsWith('/sendPhoto')) form=opts.body
     if(url.includes('api.telegram.org')) return Response.json({ok:true})
     if(opts.method==='POST'){
