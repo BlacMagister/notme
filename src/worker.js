@@ -4,7 +4,7 @@ async function api(env, method, body = {}) {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
   })
   const data = await r.json()
-  if (!data.ok) throw Error('Telegram '+method)
+  if (!data.ok) throw Object.assign(Error('Telegram '+method),{alreadyRefunded:data.description?.includes('CHARGE_ALREADY_REFUNDED')})
   return data.result
 }
 async function secret(env) {
@@ -14,18 +14,27 @@ async function secret(env) {
 const escapeHtml=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const button=(text,callback_data)=>({text,callback_data})
 const home=button('‹ Beranda','/home')
-const browse=button('Jelajahi katalog','/katalog')
-const library=button('Koleksi saya','/riwayat')
-const help=button('Bantuan','/bantuan')
+const browse=button('🛍️ Katalog','/katalog')
+const library=button('🧾 Pesanan saya','/riwayat')
+const help=button('💬 Bantuan','/bantuan')
 const card=(title,body,rows)=>({
   text:'<b>404  /  '+title+'</b>\n\n'+body,
   parse_mode:'HTML',link_preview_options:{is_disabled:true},
   reply_markup:{inline_keyboard:rows}
 })
 function menu(admin,name){
-  const rows=[[browse],[library,button('Profil','/profil')],[help,button('Cara belanja','/terms')]]
-  if(admin) rows.push([button('Kelola toko','/admin')])
-  return card('STUDIO','Selamat datang, <b>'+escapeHtml(name||'teman')+'</b>.\n\nTemukan file digital di katalog. Semua pembelianmu tersimpan di <b>Koleksi saya</b> dan bisa diunduh lagi kapan saja.',rows)
+  const rows=[[browse],[library,button('👤 Profil','/profil')],[help,button('📖 Cara belanja','/terms')]]
+  if(admin) rows.push([button('⚙️ Kelola toko','/admin')])
+  return card('STUDIO','Selamat datang, <b>'+escapeHtml(name||'teman')+'</b>.\n\nTemukan file digital di katalog. Semua pembelianmu tersimpan di <b>Pesanan saya</b> dan bisa diunduh lagi kapan saja.',rows)
+}
+const shortcuts=new Map([
+  ['🛍️ Katalog','/katalog'],['🧾 Pesanan saya','/riwayat'],
+  ['👤 Profil','/profil'],['💬 Bantuan','/bantuan'],
+  ['📖 Cara belanja','/terms'],['🏠 Beranda','/home'],['⚙️ Admin','/admin']
+])
+function keyboard(admin){
+  const [catalog,orders,profile,support,guide,start,manage]=shortcuts.keys()
+  return {keyboard:[[catalog,orders],[profile,support],[guide,admin?manage:start]],resize_keyboard:true,is_persistent:true,input_field_placeholder:'Pilih menu 404 Studio'}
 }
 const updates=['message','pre_checkout_query','callback_query']
 let checkedUntil=0
@@ -41,7 +50,7 @@ export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if (['/','/health'].includes(url.pathname))
-      return Response.json({service:'notme',status:'ok',version:'studio1'},{headers:{'Cache-Control':'no-store'}})
+      return Response.json({service:'notme',status:'ok',version:'studio2'},{headers:{'Cache-Control':'no-store'}})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -71,6 +80,7 @@ export default {
       const msg=(await req.clone().json()).message
       if(msg?.chat?.type==='private' && /^\/start(?:@otpwhatsapp404_bot)?(?:\s|$)/i.test(msg.text||'')){
         const payload=menu(String(msg.from.id)===env.ADMIN_ID,msg.from.first_name)
+        payload.reply_markup=keyboard(String(msg.from.id)===env.ADMIN_ID)
         try { await enableButtons(env,key) } catch {
           payload.text+='\n\n/katalog · /riwayat · /profil · /bantuan'
         }
@@ -88,10 +98,14 @@ export default {
 
 export class Shop {
   constructor(ctx,env) {
+    this.busy=new Set()
     this.env=env
     this.sql=ctx.storage.sql
     this.sql.exec('CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY, source INTEGER UNIQUE, name TEXT, price INTEGER, cost INTEGER, file TEXT, active INTEGER DEFAULT 1)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS sale(id INTEGER PRIMARY KEY, uid INTEGER, product INTEGER, charge TEXT UNIQUE, state TEXT, UNIQUE(uid,product,charge))')
+    this.sql.exec('CREATE TABLE IF NOT EXISTS checkout(uid INTEGER, product INTEGER, token TEXT, expires INTEGER, query TEXT, locked INTEGER, PRIMARY KEY(uid,product))')
+    this.sql.exec('CREATE TABLE IF NOT EXISTS reversed(charge TEXT PRIMARY KEY)')
+    this.sql.exec('CREATE TABLE IF NOT EXISTS amount(charge TEXT PRIMARY KEY, stars INTEGER)')
     this.sql.exec('CREATE INDEX IF NOT EXISTS buyer ON sale(uid,product,state)')
   }
   async fetch(req) {
@@ -111,44 +125,61 @@ export class Shop {
     const show=payload=>cb?call('editMessageText',{chat_id:id,message_id:cb.message.message_id,...payload}):call('sendMessage',{chat_id:id,...payload})
     const page=(title,body,rows=[[home]])=>show(card(title,body,rows))
     const item=n=>db('SELECT * FROM item WHERE id=?',n)[0]
-    const owned=n=>db("SELECT id FROM sale WHERE uid=? AND product=? AND state IN ('paid','sent')",id,n)[0]
+    const owned=n=>db("SELECT id,state FROM sale WHERE uid=? AND product=? AND state IN ('paid','sent')",id,n)[0]
     const deliver=p=>call('sendDocument',{chat_id:id,document:p.file,caption:"404  /  KOLEKSI\n"+p.name+"\n\nUnduh ulang lewat /riwayat.",protect_content:true})
     const support=this.env.SUPPORT||'Kontak admin belum diatur.'
     const enabled=this.env.ADMIN_ID && this.env.SUPPORT
+    const busy=this.busy
+    const now=Date.now()
+    const checkout=n=>db('SELECT * FROM checkout WHERE uid=? AND product=?',id,n)[0]
     async function handle(){
       if(q){
-        const p=item(Number(q.invoice_payload)||0)
-        const ok=!!(enabled&&p?.active&&q.currency==='XTR'&&p.price===q.total_amount&&!owned(p.id))
-        return call('answerPreCheckoutQuery',{pre_checkout_query_id:q.id,ok,...(ok?{}:{error_message:'Produk sudah dibeli atau tidak tersedia.'})})
+        const p=item(Number(q.invoice_payload.split(':')[0])||0)
+        const order=p&&checkout(p.id)
+        const ok=!!(enabled&&p?.active&&q.currency==='XTR'&&p.price===q.total_amount&&!owned(p.id)
+          &&order&&order.token===q.invoice_payload&&order.expires>now
+          &&(order.query===q.id||order.locked<=now))
+        if(ok) db('UPDATE checkout SET query=?,locked=? WHERE uid=? AND product=?',q.id,now+120000,id,p.id)
+        return call('answerPreCheckoutQuery',{pre_checkout_query_id:q.id,ok,...(ok?{}:{error_message:'Tagihan kedaluwarsa atau sudah diproses. Cek Pesanan saya sebelum mencoba lagi.'})})
       }
       const pay=m.successful_payment
       if(m.refunded_payment){
+        db('INSERT OR IGNORE INTO reversed VALUES(?)',m.refunded_payment.telegram_payment_charge_id)
         db("UPDATE sale SET state='refund' WHERE charge=?",m.refunded_payment.telegram_payment_charge_id)
         return
       }
       if(pay){
         const charge=pay.telegram_payment_charge_id
-        const p=item(Number(pay.invoice_payload)||0)
-        const reject=!p?.active||pay.currency!=='XTR'||pay.total_amount!==p.price||owned(p.id)
-        db('INSERT OR IGNORE INTO sale(uid,product,charge,state) VALUES(?,?,?,?)',id,p?.id||0,charge,reject?'returning':'paid')
-        const row=db('SELECT * FROM sale WHERE charge=?',charge)[0]
-        if(row.state==='paid'){
-          try {
-            await deliver(p)
-            db("UPDATE sale SET state='sent' WHERE charge=? AND state='paid'",charge)
-            return
-          } catch {
-            db("UPDATE sale SET state='returning' WHERE charge=? AND state='paid'",charge)
+        if(!charge||busy.has(charge)||db('SELECT 1 FROM reversed WHERE charge=?',charge).length) return
+        busy.add(charge)
+        try {
+          const p=item(Number(pay.invoice_payload.split(':')[0])||0)
+          db('INSERT OR IGNORE INTO amount VALUES(?,?)',charge,pay.total_amount)
+          db('DELETE FROM checkout WHERE uid=? AND product=? AND token=?',id,p?.id||0,pay.invoice_payload)
+          const reject=!p?.active||pay.currency!=='XTR'||pay.total_amount!==p.price||owned(p.id)
+          db('INSERT OR IGNORE INTO sale(uid,product,charge,state) VALUES(?,?,?,?)',id,p?.id||0,charge,reject?'returning':'paid')
+          const row=db('SELECT * FROM sale WHERE charge=?',charge)[0]
+          if(row.uid!==id||row.product!==(p?.id||0)) return
+          if(row.state==='paid'){
+            try {
+              await deliver(p)
+              db("UPDATE sale SET state='sent' WHERE charge=? AND state='paid'",charge)
+              return
+            } catch {
+              db("UPDATE sale SET state='returning' WHERE charge=? AND state='paid'",charge)
+            }
           }
-        }
-        if(db('SELECT state FROM sale WHERE charge=?',charge)[0].state==='returning'){
-          await call('refundStarPayment',{user_id:id,telegram_payment_charge_id:charge})
-          db("UPDATE sale SET state='refund' WHERE charge=?",charge)
-          return say('Pesanan gagal atau ganda. Stars dikembalikan.')
-        }
+          if(db('SELECT state FROM sale WHERE charge=?',charge)[0].state==='returning'){
+            try { await call('refundStarPayment',{user_id:id,telegram_payment_charge_id:charge}) }
+            catch(e){ if(!e.alreadyRefunded) throw e }
+            db("UPDATE sale SET state='refund' WHERE charge=?",charge)
+            return say('Pesanan gagal atau ganda. Stars dikembalikan.')
+          }
+        } finally { busy.delete(charge) }
         return
       }
-      const text=(m.text||m.caption||'').trim()
+      const input=(m.text||m.caption||'').trim()
+      const text=shortcuts.get(input)||input
       const cmd=text.split(' ')[0]
       const n=Number(text.split(' ')[1])||0
       if(admin && m.document && cmd==='/jual'){
@@ -174,20 +205,20 @@ export class Shop {
       if(['/bantuan','/paysupport','/support'].includes(cmd)){
         const rows=[[library],[home]]
         if(/^@[a-zA-Z0-9_]{5,32}$/.test(support)) rows.unshift([{text:'Hubungi admin ↗',url:'https://t.me/'+support.slice(1)}])
-        return page('BANTUAN','<b>File belum sampai?</b>\nBuka Koleksi saya dan ketuk judul file untuk mengunduh ulang.\n\n<b>Kendala pembayaran?</b>\nSertakan nomor pesanan saat menghubungi admin. Jangan bagikan kode login.\n\n'+escapeHtml(support),rows)
+        return page('BANTUAN','<b>File belum sampai?</b>\nBuka Pesanan saya dan ketuk judul file untuk mengunduh ulang.\n\n<b>Kendala pembayaran?</b>\nSertakan nomor pesanan saat menghubungi admin. Jangan bagikan kode login.\n\n'+escapeHtml(support),rows)
       }
       if(cmd==='/terms') return page('CARA BELANJA','<b>01   Pilih file</b>\nPeriksa judul dan harga di katalog.\n\n<b>02   Bayar dengan Telegram Stars</b>\nBuka tagihan, lalu konfirmasi di Telegram.\n\n<b>03   Terima file</b>\nFile dikirim ke chat ini. Jika pembayaran ganda atau pengiriman gagal, bot akan mengajukan pengembalian Stars.',[[browse],[home,help]])
       if(cmd==='/riwayat'||cmd==='/katalog'){
         const mine=cmd==='/riwayat'
         const index=Number.isInteger(n)&&n>=0&&n<1000000?n:0
-        const rows=mine?db('SELECT sale.id,product,name,state FROM sale LEFT JOIN item ON product=item.id WHERE uid=? ORDER BY sale.id DESC LIMIT 6 OFFSET ?',id,index*5):db('SELECT id,name,price FROM item WHERE active=1 ORDER BY id DESC LIMIT 6 OFFSET ?',index*5)
-        const title=mine?'KOLEKSI SAYA':'KATALOG'
+        const rows=mine?db('SELECT sale.id,product,name,state,stars FROM sale LEFT JOIN amount USING(charge) LEFT JOIN item ON product=item.id WHERE uid=? ORDER BY sale.id DESC LIMIT 6 OFFSET ?',id,index*5):db('SELECT id,name,price FROM item WHERE active=1 ORDER BY id DESC LIMIT 6 OFFSET ?',index*5)
+        const title=mine?'PESANAN SAYA':'KATALOG'
         if(!rows.length) return page(title,index?'Halaman ini sudah berubah. Buka kembali daftar terbaru.':mine?'Koleksimu masih kosong. Setelah pembelian pertama, file dan nomor pesanan akan muncul di sini.':'Belum ada file yang diterbitkan.',[index?[button('Halaman pertama',cmd)]:mine?[browse]:admin?[button('Terbitkan produk','/panduan')]:[library],[home]])
         const statuses={sent:'Terkirim',paid:'Diproses',returning:'Pengembalian diproses',refund:'Stars dikembalikan'}
         const keys=[],lines=[]
         for(const p of rows.slice(0,5)){
           if(mine){
-            lines.push('<b>'+escapeHtml(p.name||'File digital')+'</b>\n<code>#'+p.id+'</code>  ·  '+(statuses[p.state]||'Diproses'))
+            lines.push('<b>'+escapeHtml(p.name||'File digital')+'</b>\n<code>#'+p.id+'</code>  ·  '+(statuses[p.state]||'Diproses')+(p.stars?'  ·  '+p.stars+' ⭐':''))
             if(p.state==='sent') keys.push([button('↓ '+p.name,'/file_'+p.product)])
           }else keys.push([button(p.name+'  ·  '+p.price+' ⭐','/lihat_'+p.id+' '+index)])
         }
@@ -201,17 +232,28 @@ export class Shop {
       if(/^\/(lihat|beli|file)_\d+$/.test(cmd)){
         const p=item(+cmd.split('_')[1])
         const has=p&&owned(p.id)
-        if(has&&!cmd.startsWith('/lihat')) return deliver(p)
+        if(has?.state==='paid') return page('PESANAN','⏳ Pembayaran diterima. File sedang dikirim.',[[library,help],[home]])
+        if(has&&cmd.startsWith('/file')) return deliver(p)
+        if(has&&cmd.startsWith('/beli')) return page('SUDAH DIBELI','✅ File ini sudah ada di Pesanan saya. Unduh ulang gratis.',[[button('📥 Unduh ulang','/file_'+p.id)],[home]])
         if(!p?.active||cmd.startsWith('/file')) return page('FILE','File ini tidak tersedia. Periksa koleksi atau hubungi admin.',[[library,help],[home]])
         if(cmd.startsWith('/lihat')){
           const rows=[]
           if(has) rows.push([button('Unduh ulang','/file_'+p.id)])
           else if(enabled) rows.push([button('Buka tagihan  ·  '+p.price+' ⭐','/beli_'+p.id)])
-          rows.push([button('‹ Katalog','/katalog '+n),button('Cara belanja','/terms')],[home])
-          return page('DETAIL   ·   #'+p.id,'<b>'+escapeHtml(p.name)+'</b>\n'+p.price+' ⭐  ·  Telegram Stars\n\n'+(has?'Sudah ada di koleksimu.':enabled?'File dikirim ke chat ini setelah pembayaran. Unduh ulang gratis dari Koleksi saya.':'Pembayaran belum dibuka.'),rows)
+          rows.push([button('‹ Katalog','/katalog '+n),button('📖 Cara belanja','/terms')],[home])
+          return page('DETAIL   ·   #'+p.id,'<b>'+escapeHtml(p.name)+'</b>\n'+p.price+' ⭐  ·  Telegram Stars\n\n'+(has?'Sudah ada di koleksimu.':enabled?'File dikirim ke chat ini setelah pembayaran. Unduh ulang gratis dari Pesanan saya.':'Pembayaran belum dibuka.'),rows)
         }
         if(!enabled) return page('PEMBAYARAN','Pembayaran belum dibuka.',[[home,help]])
-        return call('sendInvoice',{chat_id:id,title:p.name,description:'404 Studio · File dikirim ke chat ini setelah pembayaran. Unduh ulang melalui Koleksi saya. Ketentuan /terms.',payload:String(p.id),currency:'XTR',provider_token:'',prices:[{label:p.name,amount:p.price}],start_parameter:'item'+p.id})
+        const previous=checkout(p.id)
+        if(previous&&(previous.expires>now||previous.locked>now)) return say('🧾 Tagihan aktif untuk '+p.name+'. Gunakan tagihan sebelumnya. Jika belum dibayar, tagihan berlaku 15 menit sejak dibuat.')
+        const token=p.id+':'+crypto.randomUUID()
+        db('INSERT OR REPLACE INTO checkout VALUES(?,?,?,?,NULL,0)',id,p.id,token,now+900000)
+        try {
+          return await call('sendInvoice',{chat_id:id,title:p.name,description:'Berlaku 15 menit. Saldo Stars dipotong saat pembayaran berhasil. File dikirim ke chat ini setelah pembayaran. Unduh ulang melalui Pesanan saya. Ketentuan /terms.',payload:token,currency:'XTR',provider_token:'',prices:[{label:p.name,amount:p.price}],start_parameter:'item'+p.id})
+        } catch {
+          db('DELETE FROM checkout WHERE token=? AND uid=? AND product=? AND query IS NULL',token,id,p.id)
+          return say('Tagihan gagal dibuat. Silakan coba lagi lewat katalog.')
+        }
       }
       return show(menu(admin,m.from.first_name))
     }
