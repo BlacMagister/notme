@@ -52,10 +52,14 @@ test('paket tes, pengulangan tombol, akses admin dan harga katalog',async t=>{
   const orders=[], messages=[]
   const photo='https://app.apiqris.com/api/public/invoices/abc-123/qr.png'
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
-    const body=JSON.parse(opts.body)
+    const body=JSON.parse(opts.body||'null')
     if(url.startsWith('https://api.telegram.org/')){
       messages.push(body)
       return Response.json({ok:true})
+    }
+    if(!body){
+      const existing=orders.find(o=>url.endsWith('/'+o.order_id))
+      return Response.json({data:{ref_id:existing.order_id,amount:existing.amount,total_amount:existing.amount+23,status:'paid'}})
     }
     orders.push(body)
     return Response.json({data:{ref_id:body.order_id,amount:body.amount,total_amount:body.amount+23,
@@ -69,14 +73,22 @@ test('paket tes, pengulangan tombol, akses admin dan harga katalog',async t=>{
   const catalog=await send('/katalogqris')
   const button=catalog.reply_markup.inline_keyboard[0][0]
   assert.match(button.text,/10 × Rp100 = Rp1.000/)
-  await send(button.callback_data,2,true)
+  const detail=await send(button.callback_data,2,true)
+  const pay=detail.reply_markup.inline_keyboard[0][0]
+  assert.equal(pay.text,'Bayar pakai QRIS')
   assert.equal(orders.length,0)
-  for(let i=0;i<2;i++){
-    const result=await send(button.callback_data,1,true)
-    assert.equal(result.photo,photo)
-    assert.match(result.caption,/Rp1\.023/)
-    assert.deepEqual(orders[i],{order_id:'notme-CAT-1-99',amount:1000})
-  }
+  const first=await send(pay.callback_data,2,true)
+  assert.equal(first.photo,photo)
+  assert.match(first.caption,/Rp1\.023/)
+  assert.equal(orders[0].amount,1000)
+  const check=first.reply_markup.inline_keyboard[0][0].callback_data
+  assert.match((await send(check,3,true)).text,/tidak ditemukan/)
+  await Promise.all([send(pay.callback_data,3,true),send(pay.callback_data,3,true)])
+  assert.equal(orders.length,2)
+  assert.notEqual(orders[0].order_id,orders[1].order_id)
+  assert.match((await send(check,2,true)).text,/Lunas/)
+  assert.match((await send(pay.callback_data,2,true)).text,/Lunas/)
+  assert.equal(orders.length,2)
   await send('/tambahqris 2500 2 Buku')
   await send('/qrbuat_2',1,true)
   assert.equal(orders[2].amount,5000)

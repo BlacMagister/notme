@@ -21,7 +21,7 @@ export async function invoice(key, ref, amount) {
       !Number.isSafeInteger(data.amount) || data.amount < 1000 ||
       !Number.isSafeInteger(data.total_amount) || data.total_amount < data.amount ||
       (create && data.amount !== amount)) throw Error('Tagihan tidak sesuai')
-  const result = {status:states[data.status], total:data.total_amount}
+  const result = {amount:data.amount, state:data.status, status:states[data.status], total:data.total_amount}
   if (data.status === 'pending') {
     const url = new URL(data.pay_url)
     if (url.origin !== base || url.username || url.password || !url.pathname.startsWith('/pay/'))

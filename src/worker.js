@@ -31,7 +31,7 @@ const card=(title,body,rows)=>({
   reply_markup:{inline_keyboard:rows}
 })
 function menu(admin,name){
-  const rows=[[browse,button('🏅 Pangkat','/pangkat')],[library,button('👤 Profil','/profil')],[help,button('📖 Cara belanja','/terms')]]
+  const rows=[[button("🧾 Katalog QRIS","/katalogqris")],[browse,button('🏅 Pangkat','/pangkat')],[library,button('👤 Profil','/profil')],[help,button('📖 Cara belanja','/terms')]]
   if(admin) rows.push([button('⚙️ Kelola toko','/admin')])
   return card('STUDIO','Selamat datang, <b>'+escapeHtml(name||'teman')+'</b>.\n\nTemukan file digital di katalog. Semua pembelianmu tersimpan di <b>Pesanan saya</b> dan bisa diunduh lagi kapan saja.',rows)
 }
@@ -42,7 +42,7 @@ const shortcuts=new Map([
 ])
 function keyboard(admin){
   const [catalog,orders,profile,support,guide,start,manage]=shortcuts.keys()
-  return {keyboard:[[catalog,orders],[profile,support],[guide,admin?manage:start]],resize_keyboard:true,is_persistent:true,input_field_placeholder:'Pilih menu 404 Studio'}
+  return {keyboard:[['🧾 Katalog QRIS'],[catalog,orders],[profile,support],[guide,admin?manage:start]],resize_keyboard:true,is_persistent:true,input_field_placeholder:'Pilih menu 404 Studio'}
 }
 const updates=['message','pre_checkout_query','callback_query']
 let checkedUntil=0
@@ -109,6 +109,10 @@ export class Shop {
     this.busy=new Set()
     this.env=env
     this.sql=ctx.storage.sql
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS qris_order(
+      ref TEXT PRIMARY KEY, uid INTEGER, product INTEGER, message INTEGER,
+      amount INTEGER, state TEXT DEFAULT 'new', total INTEGER,
+      UNIQUE(uid,product,message))`)
     this.sql.exec('CREATE TABLE IF NOT EXISTS qris_item(id INTEGER PRIMARY KEY, source INTEGER UNIQUE, name TEXT, price INTEGER, qty INTEGER)')
     this.sql.exec("INSERT OR IGNORE INTO qris_item VALUES(1,0,'Item tes',100,10)")
     this.sql.exec('CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY, source INTEGER UNIQUE, name TEXT, price INTEGER, cost INTEGER, file TEXT, active INTEGER DEFAULT 1)')
@@ -123,7 +127,7 @@ export class Shop {
     const cb=u.callback_query
     if(cb){
       await api(this.env,'answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{})
-      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|pangkat|upgrade_[123]|terms|bantuan|admin|katalogqris|qrbuat_\d+|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
+      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|pangkat|upgrade_[123]|terms|bantuan|admin|katalogqris|qrlihat_\d+|qrcek_[a-f0-9-]{36}|qrbuat_\d+|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
     }
     const m=cb?{from:cb.from,chat:cb.message.chat,text:cb.data}:u.message, q=u.pre_checkout_query
     if(!q && (m?.chat.type!=='private'||!m.from)) return new Response('ok')
@@ -206,7 +210,7 @@ export class Shop {
         return
       }
       const input=(m.text||m.caption||'').trim()
-      const text=shortcuts.get(input)||input
+      const text=input==='🧾 Katalog QRIS'?'/katalogqris':shortcuts.get(input)||input
       const cmd=text.split(' ')[0]
       const n=Number(text.split(' ')[1])||0
       if(admin && cmd==='/tambahqris'){
@@ -217,23 +221,44 @@ export class Shop {
         db('INSERT OR IGNORE INTO qris_item(source,name,price,qty) VALUES(?,?,?,?)',m.message_id,parts[3],+parts[1],+parts[2])
         return say('Barang tersimpan di /katalogqris')
       }
-      if(admin && cmd==='/katalogqris'){
+      if(cmd==='/katalogqris'){
         const index=Number.isInteger(n)&&n>=0&&n<1000000?n:0
         const items=db('SELECT * FROM qris_item ORDER BY id DESC LIMIT 6 OFFSET ?',index*5)
-        const rows=items.slice(0,5).map(p=>[button(p.name+' · '+p.qty+' × Rp'+p.price.toLocaleString('id-ID')+' = Rp'+(p.qty*p.price).toLocaleString('id-ID'),'/qrbuat_'+p.id)])
+        const rows=items.slice(0,5).map(p=>[button(p.name+' · '+p.qty+' × Rp'+p.price.toLocaleString('id-ID')+' = Rp'+(p.qty*p.price).toLocaleString('id-ID'),'/qrlihat_'+p.id)])
         if(index) rows.push([button('‹ Sebelumnya','/katalogqris '+(index-1))])
         if(items.length>5) rows.push([button('Berikutnya ›','/katalogqris '+(index+1))])
-        return page('KATALOG QRIS','Ketuk paket untuk membuat tagihan nyata, termasuk item tes. Kode unik bisa menambah total.\n\nTambah barang eksternal dengan harga satuan dan jumlah per paket\n<code>/tambahqris 100 10 Nama barang</code>',[...rows,[button('‹ Admin','/admin')]])
+        const guide=admin?'\n\nTambah barang dengan <code>/tambahqris 100 10 Nama barang</code>':''
+        return page('KATALOG QRIS','Pilih paket untuk melihat rincian sebelum membayar.'+guide,[...rows,[home]])
+      }
+      if(cb && cmd.startsWith('/qrlihat_')){
+        const p=db('SELECT * FROM qris_item WHERE id=?',Number(cmd.split('_')[1]))[0]
+        if(!p) return say('Barang tidak tersedia.')
+        return page('RINCIAN PESANAN',escapeHtml(p.name)+'\n'+p.qty+' × Rp'+p.price.toLocaleString('id-ID')+
+          '\nSubtotal Rp'+(p.price*p.qty).toLocaleString('id-ID')+
+          '\n\nTagihan nyata, termasuk untuk item tes. Bayar sesuai total dengan kode unik.',
+          [[button('Bayar pakai QRIS','/qrbuat_'+p.id)],[button('‹ Katalog QRIS','/katalogqris')]])
       }
       const selected=cb && /^\/qrbuat_\d+$/.test(cmd)
-      if(admin && (selected||cmd==='/qris'||cmd==='/cekqris')){
-        if(!qrisKey) return say('Atur secret APIQRIS_API_KEY di Cloudflare Workers.')
-        let amount,ref,product
-        if(selected){
-          product=db('SELECT * FROM qris_item WHERE id=?',Number(cmd.split('_')[1]))[0]
-          if(!product) return say('Barang tidak tersedia.')
-          amount=product.price*product.qty
-          ref='CAT-'+product.id+'-'+cb.message.message_id
+      const checking=cb && cmd.startsWith('/qrcek_')
+      if(selected||checking||(admin && (cmd==='/qris'||cmd==='/cekqris'))){
+        if(!qrisKey) return say(admin?'Atur secret APIQRIS_API_KEY di Cloudflare Workers.':'Pembayaran QRIS belum aktif.')
+        let amount,ref,product,order
+        if(selected||checking){
+          if(selected){
+            product=db('SELECT * FROM qris_item WHERE id=?',Number(cmd.split('_')[1]))[0]
+            if(!product) return say('Barang tidak tersedia.')
+            const message=cb.message.message_id
+            // Persist the request identity before the first network call.
+            db('INSERT OR IGNORE INTO qris_order(ref,uid,product,message,amount) VALUES(?,?,?,?,?)',
+              crypto.randomUUID(),id,product.id,message,product.price*product.qty)
+            order=db('SELECT * FROM qris_order WHERE uid=? AND product=? AND message=?',id,product.id,message)[0]
+          }else{
+            order=db('SELECT * FROM qris_order WHERE uid=? AND ref=?',id,cmd.slice(7))[0]
+            if(!order) return say('Pesanan tidak ditemukan.')
+            product=db('SELECT * FROM qris_item WHERE id=?',order.product)[0]
+          }
+          ref='BUY-'+order.ref
+          if(order.state==='new') amount=order.amount
         }else{
           const create=cmd==='/qris'
           const match=create
@@ -243,24 +268,34 @@ export class Shop {
           if(!match || (create && !(amount>=1000 && amount<=10000000)))
             return say('Gunakan /qris INV-1001 25000 atau /cekqris INV-1001. Nominal Rp1.000 sampai Rp10.000.000.')
           ref=match[1]
+          if(create && ref.startsWith('BUY-')) return say('Awalan BUY- khusus pesanan katalog.')
         }
+        const controls=order?{reply_markup:{inline_keyboard:[[button('Cek pembayaran','/qrcek_'+order.ref)]]}}:{}
+        if(order && busy.has(ref)) return say('Tagihan sedang diproses.')
+        if(order) busy.add(ref)
         let bill
         try {
           bill=await invoice(qrisKey,'notme-'+ref,amount)
+          if(order){
+            if(bill.amount!==order.amount || (order.total!==null && order.total!==bill.total) ||
+              (order.state==='paid' && bill.state!=='paid')) throw Error('Tagihan tidak sesuai')
+            db('UPDATE qris_order SET state=?,total=? WHERE ref=?',bill.state,bill.total,order.ref)
+          }
         } catch {
+          if(order) return say('Belum bisa memverifikasi '+ref+'. Coba lagi dengan tombol di bawah.',controls)
           return say('Tagihan belum bisa diverifikasi. Cek ID, nominal, dan dasbor APIQRIS sebelum membuat tagihan baru.\n/cekqris '+ref)
-        }
+        } finally { if(order) busy.delete(ref) }
         const caption=[
           ...(product?[product.name+' · '+product.qty+' × Rp'+product.price]:[]),
           'QRIS · '+ref+' · '+bill.status,
           'Total termasuk kode unik: Rp'+bill.total.toLocaleString('id-ID'),
-          ...(bill.url?[bill.url,'/cekqris '+ref]:[])
+          ...(bill.url?(order?[bill.url]:[bill.url,'/cekqris '+ref]):[])
         ].join('\n')
-        if(bill.photo){
-          try { return await call('sendPhoto',{chat_id:id,photo:bill.photo,caption}) }
+        if((!checking || order.state==='new') && bill.photo){
+          try { return await call('sendPhoto',{chat_id:id,photo:bill.photo,caption,...controls}) }
           catch { /* Telegram may be unable to download the QR. */ }
         }
-        return say(caption,{link_preview_options:{is_disabled:true}})
+        return say(caption,{...controls,link_preview_options:{is_disabled:true}})
       }
       if(admin && m.document && cmd==='/jual'){
         const match=text.match(/^\/jual (\d{1,4}) (\d{1,5}) (.{1,32})$/u)

@@ -13,8 +13,8 @@ Gunakan `/cekqris INV-1001` untuk melihat status terbaru. Jika permintaan gagal,
 
 Jalankan `node --test` dengan Node.js 24 untuk pengujian lokal menggunakan SQLite dan simulasi API.
 
-### Katalog QRIS admin
+### Katalog QRIS pembeli
 
-Buka /katalogqris di chat pribadi admin. Paket tes berisi 10 unit × Rp100 untuk memenuhi minimum Rp1.000. Ketuk paket untuk membuat tagihan **nyata** beserta gambar QR dan tautan bayar. Jika gambar gagal terkirim, gunakan tautan. Bayar sesuai total dari APIQRIS termasuk kode unik.
+Di chat pribadi buka **Katalog QRIS** atau /katalogqris, pilih paket lalu ketuk **Bayar pakai QRIS**. Item tes 10 × Rp100 menghasilkan tagihan nyata minimal Rp1.000 ditambah kode unik. Semua paket QRIS terlihat oleh pembeli. Admin menambahkan barang lewat `/tambahqris 2500 2 Buku` (harga satuan, jumlah per paket, nama).
 
-Tambahkan barang eksternal dengan `/tambahqris 2500 2 Buku` (harga satuan, jumlah per paket, nama). Satu paket pada satu pesan katalog memakai ID yang sama saat diketuk ulang. Kirim /katalogqris lagi untuk pesanan baru. Katalog file digital tetap memakai Stars.
+Bot menyimpan UUID per pembeli, produk dan pesan katalog sebelum menghubungi APIQRIS. Ketuk ulang pada pesan yang sama untuk melihat tagihan yang sama. Untuk pesanan baru kirim /katalogqris lagi. Bayar sesuai total pada tagihan. Gunakan tombol **Cek pembayaran** untuk memperbarui status dari APIQRIS. Admin dapat memeriksa nomor BUY-… dengan /cekqris. Pemenuhan pesanan dilakukan manual setelah verifikasi. File digital dan pangkat tetap menggunakan Stars.
