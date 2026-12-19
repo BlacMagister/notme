@@ -6,6 +6,7 @@ import {gatewayFor} from '../src/payments.js'
 const env={BAYARPRO_API_KEY:'bp_live_test',BAYARPRO_SECRET_KEY:'test'}
 test('checkout BayarPro, QR Telegram, cek ulang dan alarm SUCCESS',async t=>{
   const {shop,db}=setup(env)
+  db.exec('UPDATE qris_item SET price=10000,qty=1 WHERE id=1')
   const calls=[],sent=[]
   let status='PENDING',merchant
   t.mock.method(globalThis,'fetch',async (url,options)=>{
@@ -16,8 +17,8 @@ test('checkout BayarPro, QR Telegram, cek ulang dan alarm SUCCESS',async t=>{
     const body=JSON.parse(options.body)
     calls.push({url,body,headers:options.headers})
     if(body.merchant_ref_id) merchant=body.merchant_ref_id
-    const data={reference_id:'BP-DEMO-1',amount:1000,status}
-    if(body.merchant_ref_id) Object.assign(data,{merchant_ref_id:merchant,payment_channel:'QRIS',fee:10,nett_amount:990,qris_data:'000201TEST'})
+    const data={reference_id:'BP-DEMO-1',amount:10000,status}
+    if(body.merchant_ref_id) Object.assign(data,{merchant_ref_id:merchant,payment_channel:'QRIS',fee:10,nett_amount:9990,qris_data:'000201TEST'})
     return Response.json({success:true,data})
   })
   const click=()=>shop.fetch({json:async()=>({callback_query:{id:'cb',from:{id:2},data:'/qrbuat_1',message:{chat:{type:'private',id:2},message_id:51}}})})
@@ -27,8 +28,8 @@ test('checkout BayarPro, QR Telegram, cek ulang dan alarm SUCCESS',async t=>{
   assert.equal(calls[0].headers['X-Api-Key'],env.BAYARPRO_API_KEY)
   assert.equal(calls[0].headers['X-Secret-Key'],env.BAYARPRO_SECRET_KEY)
   assert.match(merchant,/^notme-BUY-/)
-  assert.deepEqual(calls[0].body,{payment_channel:'QRIS',amount:1000,merchant_ref_id:merchant,customer_name:'Pembeli Telegram'})
-  assert.match(sent.at(-1).get('caption'),/Rp1.000/)
+  assert.deepEqual(calls[0].body,{payment_channel:'QRIS',amount:10000,merchant_ref_id:merchant,customer_name:'Pembeli Telegram'})
+  assert.match(sent.at(-1).get('caption'),/Rp10.000/)
   assert.equal(sent.at(-1).get('photo').type,'image/png')
   status='SUCCESS'
   db.exec('UPDATE qr_watch SET due=0')
@@ -87,12 +88,12 @@ test('batas gateway tidak mengubah harga dan tes lain perlu konfirmasi admin',as
       message:{chat:{type:'private',id},message_id:12}}})})
   }
   await click('/qrbuat_1')
-  assert.match(reply.text,/menolak nominal Rp1\.000/)
-  await click(reply.reply_markup.inline_keyboard[0][0].callback_data)
-  assert.match(reply.text,/Total Rp5\.000/)
+  assert.match(reply.text,/minimal Rp10\.000/)
+  await click('/tes_100')
+  assert.match(reply.text,/Total Rp10\.000/)
   const confirm=reply.reply_markup.inline_keyboard[0][0].callback_data
   await click(confirm,2)
-  assert.deepEqual(amounts,[1000])
+  assert.deepEqual(amounts,[])
   await click(confirm)
-  assert.deepEqual(amounts,[1000,5000])
+  assert.deepEqual(amounts,[10000])
 })

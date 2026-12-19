@@ -1,3 +1,4 @@
+import {balance,isTopup,rupiah} from './wallet.js'
 import {bayarpro,ready} from './bayarpro.js'
 import {invoice as apiqris} from './apiqris.js'
 
@@ -37,7 +38,6 @@ export class Payments {
       SELECT ref,0 FROM qris_order WHERE state IN ('new','pending','paid')`)
   }
   async schedule(){
-    if(!this.env.APIQRIS_API_KEY && !ready(this.env)) return
     const next=this.sql.exec('SELECT min(due) AS due FROM qr_watch').toArray()[0].due
     if(next===null) return
     // Keep background lookups below the merchant request limit even during backfill.
@@ -51,8 +51,7 @@ export class Payments {
     await this.schedule()
   }
   async tick(){
-    if(!this.env.APIQRIS_API_KEY && !ready(this.env)) return
-    const rows=this.sql.exec(`SELECT w.*,o.provider,o.uid,o.state,o.amount,o.total,p.name,p.qty
+    const rows=this.sql.exec(`SELECT w.*,o.product,o.provider,o.uid,o.state,o.amount,o.total,p.name,p.qty
       FROM qr_watch w JOIN qris_order o ON o.ref=w.ref JOIN qris_item p ON p.id=o.product
       WHERE w.due<=? ORDER BY w.due LIMIT 10`,Date.now()).toArray()
     for(const row of rows){
@@ -79,13 +78,15 @@ export class Payments {
     await this.schedule()
   }
   async notify(row){
-    const text='✅ Pembayaran QRIS lunas\n'+row.name+' · '+row.qty+' unit\nRp'+
-      row.total.toLocaleString('id-ID')+'\nBUY-'+row.ref
+    const deposit=isTopup(row.product)
+    const text=(deposit?'✅ Isi saldo berhasil\n+'+rupiah(row.amount):
+      '✅ Pembayaran '+(row.provider==='wallet'?'saldo':'QRIS')+' lunas\n'+row.name+' · '+row.qty+' unit\n'+rupiah(row.total))+
+      '\nBUY-'+row.ref
     const admin=this.env.ADMIN_ID
     let failed=false
     for(const [role,chat_id,body] of [
-      ['buyer',row.uid,text+'\n\nSimpan bukti ini. Tidak perlu membayar lagi.'],
-      ['admin',admin,text+'\n\nPembeli Telegram '+row.uid+' · Pesanan siap diproses.']
+      ['buyer',row.uid,text+(deposit?'\nSaldo sekarang · '+rupiah(balance(this.sql,row.uid)):'\n\nSimpan bukti ini. Tidak perlu membayar lagi.')],
+      ['admin',admin,text+'\n\nPembeli Telegram '+row.uid+(deposit?' · Saldo dikreditkan.':' · Pesanan siap diproses.')]
     ]){
       if(row[role] || !chat_id || (role==='admin' && String(admin)===String(row.uid))) continue
       try{

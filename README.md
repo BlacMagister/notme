@@ -1,49 +1,23 @@
-# notme
-## Pembayaran di bot Telegram
+# 404 Studio · studio9
 
-Gunakan /profil → Pangkat atau /pangkat. Silver 50 ⭐ (5%), Gold 100 ⭐ (10%), Platinum 200 ⭐ (20%). Pangkat permanen dihitung dari total pembayaran upgrade yang belum dikembalikan. Upgrade hanya menagih selisih. Harga file setelah diskon dibulatkan ke Star terdekat, minimal 1 ⭐. Setelah upgrade, buka kembali detail file untuk memperbarui tagihan.
+Kirim /start untuk memuat keyboard Telegram terbaru. Pembeli membuka **List Produk**, memilih paket lalu membayar lewat QRIS atau saldo toko. Penyerahan barang tetap ditangani oleh toko. File yang sudah dibeli tetap tersedia melalui Pesanan Saya → Riwayat Stars. Katalog file dan pembelian file baru dinonaktifkan.
 
-## APIQRIS untuk admin
+## Produk dan pangkat
 
-Simpan API key toko dari https://app.apiqris.com/dokumentasi sebagai secret Worker dengan `npx wrangler secret put APIQRIS_API_KEY`. Pertahankan BOT_TOKEN, ADMIN_ID, SUPPORT dan SETUP_KEY yang sudah ada. Deploy kode dengan `npx wrangler deploy`.
+Admin membuka **Tambah produk** → nama → harga satuan → jumlah per paket → pratinjau → simpan. Harga satuan minimal Rp10.000, total paket maksimal Rp10.000.000. Produk lama dengan harga satuan lebih rendah disembunyikan tanpa mengubah pesanan lama. Jumlah per paket bukan stok.
 
-Di chat pribadi admin, gunakan `/qris INV-1001 25000` untuk membuat tagihan eksternal. Gunakan ID baru untuk setiap pesanan (1–48 huruf ASCII, angka, tanda minus atau garis bawah). APIQRIS menerima ID dengan awalan notme-. Nominal Rp1.000–Rp10.000.000. Bagikan tautan pembayaran dan ikuti total termasuk kode unik.
+Pangkat permanen Silver 50 ⭐ (5%), Gold 100 ⭐ (10%) dan Platinum 200 ⭐ (20%) dibeli dengan Stars. Upgrade menagih selisih. Diskon berlaku pada total paket kedua metode pembayaran, dengan batas bawah Rp10.000. Isi saldo tidak mendapat diskon.
 
-Gunakan `/cekqris INV-1001` untuk melihat status terbaru. Jika permintaan gagal, cek status dan dasbor sebelum mencoba lagi. Tagihan manual admin diperiksa dengan perintah tersebut. Tagihan QRIS terpisah dari transaksi Stars, tidak membuka file atau pangkat dan tidak dihitung dalam omzet Stars.
+## Saldo
 
-Jalankan `npm ci` lalu `node --test` dengan Node.js 24 untuk pengujian lokal menggunakan SQLite dan simulasi API.
+Gunakan Profil → Isi saldo QRIS atau tombol Isi Saldo. Pilih nominal atau ketik Rp10.000 sampai Rp10.000.000, lalu konfirmasi untuk membuat QRIS nyata. Untuk transaksi baru buka menu baru dari keyboard. Bot memeriksa pembayaran secara berkala. Jika pembayaran tertunda jangan bayar dua kali. Cek Pesanan Saya dan hubungi admin dengan nomor tagihan.
 
-### Katalog QRIS pembeli
+Saldo dihitung dari isi saldo yang sudah terverifikasi, dikurangi pesanan yang dibayar dengan saldo dan ditambah penyesuaian admin. Hanya admin dapat menetapkan saldo sendiri melalui Profil → Edit saldo sendiri. Nominal yang dimasukkan adalah saldo akhir, termasuk nol. Perubahan dicatat dan tidak memindahkan uang di rekening. Pembelian dengan saldo admin tetap membuat pesanan nyata dan masuk ringkasan penjualan.
 
-Di chat pribadi buka **Katalog QRIS** atau /katalogqris, pilih paket lalu ketuk **Bayar pakai QRIS**. Item tes 10 × Rp100 menghasilkan tagihan nyata minimal Rp1.000 ditambah kode unik. Semua paket QRIS terlihat oleh pembeli. Admin menambahkan barang lewat `/tambahqris 2500 2 Buku` (harga satuan, jumlah per paket, nama).
+## Operasional
 
-Bot menyimpan UUID per pembeli, produk dan pesan katalog sebelum menghubungi APIQRIS. Ketuk ulang pada pesan yang sama untuk melihat tagihan yang sama. Untuk pesanan baru kirim /katalogqris lagi. Bayar sesuai total pada tagihan. Bot memeriksa pembayaran katalog otomatis dengan alarm Durable Object. Tombol **Cek pembayaran** tetap tersedia. Admin dapat memeriksa nomor BUY-… dengan /cekqris. Pemenuhan pesanan dilakukan manual setelah verifikasi. File digital dan pangkat tetap menggunakan Stars.
+Gunakan Node 24, npm ci dan npm test. Deploy Worker telegram404 melalui main. Pertahankan binding SHOP, BOT_TOKEN, ADMIN_ID, SUPPORT dan SETUP_KEY. Periksa /health setelah deploy untuk menjadwalkan pemantauan pesanan lama.
 
-### Tambah produk lewat tombol · studio3
+BayarPro memakai dua secret live BAYARPRO_API_KEY dan BAYARPRO_SECRET_KEY. Jangan menyimpan nilainya di repo. Pertahankan APIQRIS_API_KEY untuk tagihan lama. Tanpa kedua variabel BayarPro, tagihan baru menggunakan APIQRIS. Setiap pesanan dipantau lewat penyedia asal. Kombinasi pembeli, produk dan pesan katalog mengidentifikasi pesanan saat tombol diketuk ulang.
 
-Kirim /start setelah memperbarui Worker untuk memuat ulang keyboard. Akun ADMIN_ID dapat membuka **Tambah produk** langsung dari keyboard atau ruang admin.
-
-- **Barang QRIS** — ketik harga satuan, lalu nama. Atur jumlah per paket dengan −10, −, +, +10. Untuk Rp100, jumlah awal 10 unit agar memenuhi minimum. Jumlah ini bukan stok.
-- **File digital** — ketik harga Stars, nama, lalu unggah dokumen. Modal awal 0 Stars. Gunakan /jual bila perlu mencatat modal.
-- Ketuk **Simpan & terbitkan** lalu **Lihat produk**. Draf berlaku 30 menit sejak langkah terakhir. Membuka menu lain membatalkan draf.
-
-### Konfirmasi QRIS otomatis · studio6
-
-Worker memeriksa pesanan katalog tertunda sekitar setiap 15 detik dalam kondisi normal. Pemeriksaan memakai GET berdasarkan referensi pesanan, memvalidasi nominal dan total, kemudian mengirim konfirmasi kepada pembeli dan admin. Riwayat tersedia di Pesanan saya. Jika pembeli adalah admin, hanya satu pesan dikirim.
-
-Setelah memperbarui dari versi lama, akses /health untuk menjadwalkan pemeriksaan pesanan terdahulu. Tidak perlu callback atau private key. Tagihan admin manual dan penyerahan barang di luar Telegram tetap terpisah.
-
-### BayarPro · studio7
-
-Simpan pasangan **live** di Cloudflare Workers → telegram404 → Settings → Variables and Secrets. Gunakan tipe Secret untuk kedua nilai berikut dan terapkan bersamaan.
-
-- `BAYARPRO_API_KEY` (awalan `bp_live_`)
-- `BAYARPRO_SECRET_KEY`
-
-Tanpa kedua variabel, tagihan baru tetap menggunakan APIQRIS. Konfigurasi BayarPro yang tidak lengkap atau sandbox menonaktifkan pembuatan tagihan baru. Pertahankan APIQRIS_API_KEY untuk tagihan lama. Menu Admin dan /health menunjukkan penyedia terpilih, bukan hasil autentikasi.
-
-Bot membuat QRIS melalui POST /api/v1/payment/create. Simpan reference_id untuk POST /api/v1/payment/status. Status SUCCESS memerlukan kecocokan ID dan nominal bruto. Biaya merchant tidak dikurangkan dari nominal pembeli. Tidak diperlukan callback. Jika koneksi terputus sebelum reference_id diterima, cek merchant_ref_id di dasbor sebelum membuat tagihan baru. Gunakan ID unik untuk tagihan manual di kedua layanan.
-
-### Uji nominal BayarPro · studio8
-
-BayarPro menolak paket contoh Rp1.000 dengan respons HTTP 400 pada akun ini. Paket bawaan itu disembunyikan saat menggunakan BayarPro. Admin dapat memilih Tes Rp5.000 atau Tes Rp10.000 di Katalog QRIS, lalu mengonfirmasi pembuatan invoice live. Angka tersebut adalah pilihan uji, bukan batas minimum yang sudah terverifikasi. Harga paket pelanggan tidak berubah.
+Pemeriksaan berkala dilakukan dengan alarm Durable Object, biasanya setiap 15 detik, tanpa callback. BayarPro memakai POST /api/v1/payment/create dan /api/v1/payment/status. Bila koneksi terputus sebelum reference_id tersimpan, periksa merchant_ref_id di dasbor sebelum membuat tagihan baru. Perintah admin /qris INV-1001 25000 dan /cekqris INV-1001 untuk tagihan manual terpisah dari saldo dan pesanan katalog.

@@ -48,7 +48,8 @@ test('tolak respons yang tidak sesuai',async t=>{
 })
 
 test('paket tes, pengulangan tombol, akses admin dan harga katalog',async t=>{
-  const {shop}=setup({APIQRIS_API_KEY:'test'})
+  const {shop,db}=setup({APIQRIS_API_KEY:'test'})
+  db.exec('UPDATE qris_item SET price=10000,qty=1 WHERE id=1')
   const orders=[], messages=[]
   const photo='https://app.apiqris.com/api/public/invoices/abc-123/qr.png'
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
@@ -72,15 +73,15 @@ test('paket tes, pengulangan tombol, akses admin dan harga katalog',async t=>{
   }
   const catalog=await send('/katalogqris')
   const button=catalog.reply_markup.inline_keyboard[0][0]
-  assert.match(button.text,/10 × Rp100 = Rp1.000/)
+  assert.match(button.text,/1 unit  ·  Rp10.000/)
   const detail=await send(button.callback_data,2,true)
   const pay=detail.reply_markup.inline_keyboard[0][0]
   assert.equal(pay.text,'Bayar pakai QRIS')
   assert.equal(orders.length,0)
   const first=await send(pay.callback_data,2,true)
   assert.equal(first.photo,photo)
-  assert.match(first.caption,/Rp1\.023/)
-  assert.equal(orders[0].amount,1000)
+  assert.match(first.caption,/Rp10\.023/)
+  assert.equal(orders[0].amount,10000)
   const check=first.reply_markup.inline_keyboard[0][0].callback_data
   assert.match((await send(check,3,true)).text,/tidak ditemukan/)
   await Promise.all([send(pay.callback_data,3,true),send(pay.callback_data,3,true)])
@@ -89,13 +90,14 @@ test('paket tes, pengulangan tombol, akses admin dan harga katalog',async t=>{
   assert.match((await send(check,2,true)).text,/Lunas/)
   assert.match((await send(pay.callback_data,2,true)).text,/Lunas/)
   assert.equal(orders.length,2)
-  await send('/tambahqris 2500 2 Buku')
+  await send('/tambahqris 12500 2 Buku')
   await send('/qrbuat_2',1,true)
-  assert.equal(orders[2].amount,5000)
+  assert.equal(orders[2].amount,25000)
 })
 
 test('QR langsung diunggah dengan nominal resmi setelah POST terputus',async t=>{
-  const {shop}=setup({APIQRIS_API_KEY:'test'})
+  const {shop,db}=setup({APIQRIS_API_KEY:'test'})
+  db.exec('UPDATE qris_item SET price=10000,qty=1 WHERE id=1')
   let form,ref
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
     if(!url.endsWith('answerCallbackQuery')) assert.equal(opts.redirect,'manual')
@@ -106,12 +108,12 @@ test('QR langsung diunggah dengan nominal resmi setelah POST terputus',async t=>
       throw Error('timeout')
     }
     assert.ok(url.endsWith('/'+ref))
-    return Response.json({data:{ref_id:ref,status:'pending',amount:'1000',total_amount:'1078',
+    return Response.json({data:{ref_id:ref,status:'pending',amount:'10000',total_amount:'10078',
       qris_content:'000201SIMULASI',pay_url:'https://example.org/pay/test'}})
   })
   await shop.fetch({json:async()=>({callback_query:{id:'cb',from:{id:2},data:'/qrbuat_1',
     message:{chat:{id:2,type:'private'},message_id:50}}})})
-  assert.match(form.get('caption'),/Rp1\.078/)
+  assert.match(form.get('caption'),/Rp10\.078/)
   assert.doesNotMatch(form.get('caption'),/https/)
   assert.match(form.get('reply_markup'),/qrcek_/)
   assert.equal(form.get('photo').type,'image/png')
