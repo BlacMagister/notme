@@ -18,3 +18,11 @@ Jalankan `node --test` dengan Node.js 24 untuk pengujian lokal menggunakan SQLit
 Di chat pribadi buka **Katalog QRIS** atau /katalogqris, pilih paket lalu ketuk **Bayar pakai QRIS**. Item tes 10 × Rp100 menghasilkan tagihan nyata minimal Rp1.000 ditambah kode unik. Semua paket QRIS terlihat oleh pembeli. Admin menambahkan barang lewat `/tambahqris 2500 2 Buku` (harga satuan, jumlah per paket, nama).
 
 Bot menyimpan UUID per pembeli, produk dan pesan katalog sebelum menghubungi APIQRIS. Ketuk ulang pada pesan yang sama untuk melihat tagihan yang sama. Untuk pesanan baru kirim /katalogqris lagi. Bayar sesuai total pada tagihan. Gunakan tombol **Cek pembayaran** untuk memperbarui status dari APIQRIS. Admin dapat memeriksa nomor BUY-… dengan /cekqris. Pemenuhan pesanan dilakukan manual setelah verifikasi. File digital dan pangkat tetap menggunakan Stars.
+
+### Tambah produk lewat tombol · studio3
+
+Kirim /start setelah memperbarui Worker untuk memuat ulang keyboard. Akun ADMIN_ID dapat membuka **Tambah produk** langsung dari keyboard atau ruang admin.
+
+- **Barang QRIS** — ketik harga satuan, lalu nama. Atur jumlah per paket dengan −10, −, +, +10. Untuk Rp100, jumlah awal 10 unit agar memenuhi minimum. Jumlah ini bukan stok.
+- **File digital** — ketik harga Stars, nama, lalu unggah dokumen. Modal awal 0 Stars. Gunakan /jual bila perlu mencatat modal.
+- Ketuk **Simpan & terbitkan** lalu **Lihat produk**. Draf berlaku 30 menit sejak langkah terakhir. Membuka menu lain membatalkan draf.

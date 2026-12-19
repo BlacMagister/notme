@@ -1,3 +1,4 @@
+import {addProduct,editProduct} from './product.js'
 import { invoice } from './apiqris.js'
 
 const ranks=[
@@ -20,29 +21,37 @@ async function secret(env) {
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
 }
 const escapeHtml=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
-const button=(text,callback_data)=>({text,callback_data})
+const button=(text,callback_data)=>({
+  text,callback_data,
+  style:/^\/(qrbuat_|beli_|upgrade_)/.test(callback_data)?'success':
+    ['/katalogqris','/pangkat'].includes(callback_data)?'primary':undefined
+})
 const home=button('‹ Beranda','/home')
-const browse=button('🛍️ Katalog','/katalog')
+const browse=button('📁 File digital','/katalog')
 const library=button('🧾 Pesanan saya','/riwayat')
 const help=button('💬 Bantuan','/bantuan')
 const card=(title,body,rows)=>({
-  text:'<b>404  /  '+title+'</b>\n\n'+body,
+  text:'<b>◈  404 STUDIO</b>   ·   <i>'+title+'</i>\n\n'+body,
   parse_mode:'HTML',link_preview_options:{is_disabled:true},
   reply_markup:{inline_keyboard:rows}
 })
 function menu(admin,name){
   const rows=[[button("🧾 Katalog QRIS","/katalogqris")],[browse,button('🏅 Pangkat','/pangkat')],[library,button('👤 Profil','/profil')],[help,button('📖 Cara belanja','/terms')]]
   if(admin) rows.push([button('⚙️ Kelola toko','/admin')])
-  return card('STUDIO','Selamat datang, <b>'+escapeHtml(name||'teman')+'</b>.\n\nTemukan file digital di katalog. Semua pembelianmu tersimpan di <b>Pesanan saya</b> dan bisa diunduh lagi kapan saja.',rows)
+  return card('Beranda','Selamat datang, <b>'+escapeHtml(name||'teman')+'</b>.\n\n🛍  <b>Mau belanja apa hari ini?</b>\n\n<blockquote>📦  Katalog QRIS · Bayar dalam rupiah\n📁  File digital · Bayar dengan Stars</blockquote>\n\n🏅 Naikkan pangkat untuk mendapat diskon file hingga 20%.',rows)
 }
 const shortcuts=new Map([
-  ['🛍️ Katalog','/katalog'],['🧾 Pesanan saya','/riwayat'],
+  ['📁 File digital','/katalog'],['🧾 Pesanan saya','/riwayat'],
   ['👤 Profil','/profil'],['💬 Bantuan','/bantuan'],
   ['📖 Cara belanja','/terms'],['🏠 Beranda','/home'],['⚙️ Admin','/admin']
 ])
+shortcuts.set('🛍️ Katalog','/katalog')
+shortcuts.set('🧾 Katalog QRIS','/katalogqris')
+shortcuts.set('➕ Tambah produk','/produk')
+shortcuts.set('🏅 Pangkat','/pangkat')
 function keyboard(admin){
   const [catalog,orders,profile,support,guide,start,manage]=shortcuts.keys()
-  return {keyboard:[['🧾 Katalog QRIS'],[catalog,orders],[profile,support],[guide,admin?manage:start]],resize_keyboard:true,is_persistent:true,input_field_placeholder:'Pilih menu 404 Studio'}
+  return {keyboard:[['🧾 Katalog QRIS',catalog],[orders,'🏅 Pangkat'],[profile,support],[guide,start],...(admin?[[manage,addProduct.text]]:[])],resize_keyboard:true,is_persistent:true,input_field_placeholder:'Pilih menu 404 Studio'}
 }
 const updates=['message','pre_checkout_query','callback_query']
 let checkedUntil=0
@@ -58,7 +67,7 @@ export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if (['/','/health'].includes(url.pathname))
-      return Response.json({service:'notme',status:'ok',version:'studio2'},{headers:{'Cache-Control':'no-store'}})
+      return Response.json({service:'notme',status:'ok',version:'studio3'},{headers:{'Cache-Control':'no-store'}})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -87,8 +96,11 @@ export default {
       if(req.method!=='POST'||req.headers.get('X-Telegram-Bot-Api-Secret-Token')!==key) return new Response(null,{status:403})
       const msg=(await req.clone().json()).message
       if(msg?.chat?.type==='private' && /^\/start(?:@otpwhatsapp404_bot)?(?:\s|$)/i.test(msg.text||'')){
-        const payload=menu(String(msg.from.id)===env.ADMIN_ID,msg.from.first_name)
-        payload.reply_markup=keyboard(String(msg.from.id)===env.ADMIN_ID)
+        if(String(msg.from.id)===String(env.ADMIN_ID)){
+          await env.SHOP.get(env.SHOP.idFromName('store')).fetch('https://internal/reset-draft',{method:'POST'})
+        }
+        const payload=menu(String(msg.from.id)===String(env.ADMIN_ID),msg.from.first_name)
+        payload.reply_markup=keyboard(String(msg.from.id)===String(env.ADMIN_ID))
         try { await enableButtons(env,key) } catch {
           payload.text+='\n\n/katalog · /riwayat · /profil · /bantuan'
         }
@@ -115,6 +127,7 @@ export class Shop {
       UNIQUE(uid,product,message))`)
     this.sql.exec('CREATE TABLE IF NOT EXISTS qris_item(id INTEGER PRIMARY KEY, source INTEGER UNIQUE, name TEXT, price INTEGER, qty INTEGER)')
     this.sql.exec("INSERT OR IGNORE INTO qris_item VALUES(1,0,'Item tes',100,10)")
+    this.sql.exec('CREATE TABLE IF NOT EXISTS product_draft(uid INTEGER PRIMARY KEY,data TEXT)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY, source INTEGER UNIQUE, name TEXT, price INTEGER, cost INTEGER, file TEXT, active INTEGER DEFAULT 1)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS sale(id INTEGER PRIMARY KEY, uid INTEGER, product INTEGER, charge TEXT UNIQUE, state TEXT, UNIQUE(uid,product,charge))')
     this.sql.exec('CREATE TABLE IF NOT EXISTS checkout(uid INTEGER, product INTEGER, token TEXT, expires INTEGER, query TEXT, locked INTEGER, PRIMARY KEY(uid,product))')
@@ -123,16 +136,20 @@ export class Shop {
     this.sql.exec('CREATE INDEX IF NOT EXISTS buyer ON sale(uid,product,state)')
   }
   async fetch(req) {
+    if(req.url==='https://internal/reset-draft'){
+      this.sql.exec('DELETE FROM product_draft WHERE uid=?',Number(this.env.ADMIN_ID))
+      return new Response('ok')
+    }
     const u=await req.json()
     const cb=u.callback_query
     if(cb){
       await api(this.env,'answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{})
-      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|pangkat|upgrade_[123]|terms|bantuan|admin|katalogqris|qrlihat_\d+|qrcek_[a-f0-9-]{36}|qrbuat_\d+|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
+      if(cb.message?.chat.type!=='private'||cb.message.chat.id!==cb.from.id||!/^\/(home|katalog|riwayat|profil|pangkat|upgrade_[123]|terms|bantuan|admin|produk|baru_qris|baru_file|edit_[a-f0-9-]{12}_(minus|plus|ten|less|back|save|cancel)|katalogqris|qrlihat_\d+|qrcek_[a-f0-9-]{36}|qrbuat_\d+|panduan|lihat_\d+|beli_\d+|file_\d+)( \d{1,6})?$/.test(cb.data)) return new Response('ok')
     }
     const m=cb?{from:cb.from,chat:cb.message.chat,text:cb.data}:u.message, q=u.pre_checkout_query
     if(!q && (m?.chat.type!=='private'||!m.from)) return new Response('ok')
     const id=q?.from.id??m.from.id
-    const admin=String(id)===this.env.ADMIN_ID
+    const admin=String(id)===String(this.env.ADMIN_ID)
     const db=(s,...args)=>this.sql.exec(s,...args).toArray()
     const call=(method,data)=>api(this.env,method,data)
     const say=(text,extra={})=>call('sendMessage',{chat_id:id,text,...extra})
@@ -210,16 +227,17 @@ export class Shop {
         return
       }
       const input=(m.text||m.caption||'').trim()
-      const text=input==='🧾 Katalog QRIS'?'/katalogqris':shortcuts.get(input)||input
+      const text=shortcuts.get(input)||input
       const cmd=text.split(' ')[0]
       const n=Number(text.split(' ')[1])||0
+      if(admin && await editProduct({db,id,cmd:text==='/tambahqris'?'/baru_qris':cmd,input,m,cb,page,escapeHtml})!==false) return
       if(admin && cmd==='/tambahqris'){
         const parts=text.match(/^\/tambahqris (\d{1,8}) (\d{1,6}) (.{1,30})$/u)
         const total=parts && Number(parts[1])*Number(parts[2])
         if(!total || total<1000 || total>10000000)
           return say('Gunakan /tambahqris 100 10 Nama barang. Total paket Rp1.000 sampai Rp10.000.000.')
         db('INSERT OR IGNORE INTO qris_item(source,name,price,qty) VALUES(?,?,?,?)',m.message_id,parts[3],+parts[1],+parts[2])
-        return say('Barang tersimpan di /katalogqris')
+        return page('✅ Produk terbit',escapeHtml(parts[3])+' · Rp'+total.toLocaleString('id-ID'),[[button('Buka katalog QRIS','/katalogqris')],[addProduct]])
       }
       if(cmd==='/katalogqris'){
         const index=Number.isInteger(n)&&n>=0&&n<1000000?n:0
@@ -227,13 +245,13 @@ export class Shop {
         const rows=items.slice(0,5).map(p=>[button(p.name+' · '+p.qty+' × Rp'+p.price.toLocaleString('id-ID')+' = Rp'+(p.qty*p.price).toLocaleString('id-ID'),'/qrlihat_'+p.id)])
         if(index) rows.push([button('‹ Sebelumnya','/katalogqris '+(index-1))])
         if(items.length>5) rows.push([button('Berikutnya ›','/katalogqris '+(index+1))])
-        const guide=admin?'\n\nTambah barang dengan <code>/tambahqris 100 10 Nama barang</code>':''
-        return page('KATALOG QRIS','Pilih paket untuk melihat rincian sebelum membayar.'+guide,[...rows,[home]])
+        if(admin) rows.push([addProduct])
+        return page('📦 Katalog QRIS  ·  '+(index+1),'<b>Pilih paket belanja</b>\nHarga di tombol sudah mencakup seluruh unit dalam satu paket.\n\n<i>Periksa rincian sebelum membuat QR.</i>',[...rows,[home]])
       }
       if(cb && cmd.startsWith('/qrlihat_')){
         const p=db('SELECT * FROM qris_item WHERE id=?',Number(cmd.split('_')[1]))[0]
         if(!p) return say('Barang tidak tersedia.')
-        return page('RINCIAN PESANAN',escapeHtml(p.name)+'\n'+p.qty+' × Rp'+p.price.toLocaleString('id-ID')+
+        return page('🛒 Rincian pesanan','<b>'+escapeHtml(p.name)+'</b>'+'\n'+p.qty+' × Rp'+p.price.toLocaleString('id-ID')+
           '\nSubtotal Rp'+(p.price*p.qty).toLocaleString('id-ID')+
           '\n\nTagihan nyata, termasuk untuk item tes. Bayar sesuai total dengan kode unik.',
           [[button('Bayar pakai QRIS','/qrbuat_'+p.id)],[button('‹ Katalog QRIS','/katalogqris')]])
@@ -287,7 +305,7 @@ export class Shop {
         } finally { if(order) busy.delete(ref) }
         const caption=[
           ...(product?[product.name+' · '+product.qty+' × Rp'+product.price]:[]),
-          'QRIS · '+ref+' · '+bill.status,
+          '🧾  404 STUDIO  ·  QRIS',ref,'',bill.state==='paid'?'✅ Lunas':'◷ '+bill.status,
           'Total termasuk kode unik: Rp'+bill.total.toLocaleString('id-ID'),
           ...(bill.url?(order?[bill.url]:[bill.url,'/cekqris '+ref]):[])
         ].join('\n')
@@ -310,32 +328,34 @@ export class Shop {
       if(admin && cmd==='/admin'){
         const r=db("SELECT count(*) total,coalesce(sum(coalesce(stars,price)),0) gross,coalesce(sum(coalesce(stars,price)-coalesce(cost,0)),0) margin FROM sale LEFT JOIN amount USING(charge) LEFT JOIN item ON product=item.id WHERE state='sent'")[0]
         const count=db('SELECT count(*) n FROM item WHERE active=1')[0].n
-        return page('RUANG ADMIN','<b>'+count+' produk aktif</b>  ·  '+r.total+' pesanan selesai\n\nOmzet   <b>'+r.gross+' ⭐</b>\nMargin sebelum biaya   <b>'+r.margin+' ⭐</b>\n\n'+(enabled?'Pembayaran aktif':'Atur SUPPORT untuk mengaktifkan pembayaran.')+'\n\n<b>QRIS untuk transaksi eksternal</b>\n<code>/qris INV-1001 25000</code>\n<code>/cekqris INV-1001</code>',[[button('Katalog QRIS','/katalogqris')],[button('Panduan produk','/panduan')],[browse,home]])
+        const packages=db('SELECT count(*) n FROM qris_item')[0].n
+        return page('⚙️ Ruang admin','<b>Etalase toko</b>\n📦  '+packages+' paket QRIS     📁  '+count+' file aktif\n\n<blockquote><b>Transaksi Stars · '+r.total+' selesai</b>\nOmzet   '+r.gross+' ⭐\nMargin sebelum biaya   '+r.margin+' ⭐</blockquote>\n\n'+(qrisKey?'🟢 QRIS dikonfigurasi':'🟠 QRIS · Atur APIQRIS_API_KEY')+'\n'+(enabled?'🟢 Stars aktif':'🟠 Stars · Atur SUPPORT'),[[addProduct],[button('📦 Katalog QRIS','/katalogqris'),browse],[button('Panduan file','/panduan'),home]])
+
       }
       if(admin&&cmd==='/panduan') return page('KELOLA PRODUK','<b>Terbitkan file</b>\nKirim dokumen dengan keterangan berisi harga, modal dalam Stars, lalu judul. Ketuk contoh untuk menyalin.\n\n<code>/jual 25 10 Panduan PDF</code>\n\n<b>Tarik dari katalog</b>\nLihat nomor produk di halaman detail. Untuk produk #1, kirim <code>/hapus 1</code>. Pembeli lama tetap bisa mengunduhnya.',[[button('‹ Ruang admin','/admin'),home]])
       if(cmd==='/pangkat'){
         const rows=ranks.flatMap((r,i)=>enabled&&r.price>credit?
           [[button(r.name+' · '+(r.price-credit)+' ⭐ · diskon '+r.discount+'%','/upgrade_'+i)]]:[])
-        return page('PANGKAT','Aktif: <b>'+rank.name+'</b> · Diskon '+rank.discount+'%\n\n'+
+        return page('🏅 Pangkat','Pangkat aktif  ·  <b>'+rank.name+'</b> · Diskon '+rank.discount+'%\n\n'+
           ranks.slice(1).map(r=>r.name+' · '+r.price+' ⭐ · '+r.discount+'%').join('\n')+
           '\n\nPermanen. Bayar selisih untuk naik pangkat. Harga file dibulatkan ke Stars terdekat, minimal 1 ⭐.'+
           (enabled?'':'\nPembayaran belum dibuka.'),[...rows,[browse,home]])
       }
       if(cmd==='/profil'){
         const count=db("SELECT count(*) n FROM sale WHERE uid=? AND product>0 AND state='sent'",id)[0].n
-        return page('PROFIL','<b>'+escapeHtml(m.from.first_name||'Pengguna')+'</b>\nID Telegram  <code>'+id+'</code>\n\n'+count+' file di koleksi pribadi.\n'+rank.name+' · Diskon '+rank.discount+'%',[[button('🏅 Pangkat','/pangkat')],[library],[home]])
+        return page('👤 Profil saya','<b>'+escapeHtml(m.from.first_name||'Pengguna')+'</b>\nID Telegram  <code>'+id+'</code>\n\n'+count+' file di koleksi pribadi.\n'+rank.name+' · Diskon '+rank.discount+'%',[[button('🏅 Pangkat','/pangkat')],[library],[home]])
       }
       if(['/bantuan','/paysupport','/support'].includes(cmd)){
         const rows=[[library],[home]]
         if(/^@[a-zA-Z0-9_]{5,32}$/.test(support)) rows.unshift([{text:'Hubungi admin ↗',url:'https://t.me/'+support.slice(1)}])
-        return page('BANTUAN','<b>File belum sampai?</b>\nBuka Pesanan saya dan ketuk judul file untuk mengunduh ulang.\n\n<b>Kendala pembayaran?</b>\nSertakan nomor pesanan saat menghubungi admin. Jangan bagikan kode login.\n\n'+escapeHtml(support),rows)
+        return page('💬 Pusat bantuan','<b>File belum sampai?</b>\nBuka Pesanan saya dan ketuk judul file untuk mengunduh ulang.\n\n<b>Kendala pembayaran?</b>\nSertakan nomor pesanan saat menghubungi admin. Jangan bagikan kode login.\n\n'+escapeHtml(support),rows)
       }
-      if(cmd==='/terms') return page('CARA BELANJA','<b>01   Pilih file</b>\nPeriksa judul dan harga di katalog.\n\n<b>02   Bayar dengan Telegram Stars</b>\nBuka tagihan, lalu konfirmasi di Telegram.\n\n<b>03   Terima file</b>\nFile dikirim ke chat ini. Jika pembayaran ganda atau pengiriman gagal, bot akan mengajukan pengembalian Stars.',[[browse],[home,help]])
+      if(cmd==='/terms') return page('📖 Cara belanja','<b>📦  QRIS</b>\nPilih paket, ketuk Bayar pakai QRIS, bayar sesuai total lalu ketuk Cek pembayaran.\n\n<b>📁  File digital</b>\n<b>01   Pilih file</b>\nPeriksa judul dan harga di katalog.\n\n<b>02   Bayar dengan Telegram Stars</b>\nBuka tagihan, lalu konfirmasi di Telegram.\n\n<b>03   Terima file</b>\nFile dikirim ke chat ini. Jika pembayaran ganda atau pengiriman gagal, bot akan mengajukan pengembalian Stars.',[[browse],[home,help]])
       if(cmd==='/riwayat'||cmd==='/katalog'){
         const mine=cmd==='/riwayat'
         const index=Number.isInteger(n)&&n>=0&&n<1000000?n:0
         const rows=mine?db('SELECT sale.id,product,name,state,stars FROM sale LEFT JOIN amount USING(charge) LEFT JOIN item ON product=item.id WHERE uid=? ORDER BY sale.id DESC LIMIT 6 OFFSET ?',id,index*5):db('SELECT id,name,price FROM item WHERE active=1 ORDER BY id DESC LIMIT 6 OFFSET ?',index*5)
-        const title=mine?'PESANAN SAYA':'KATALOG'
+        const title=mine?'🧾 Riwayat Stars':'📁 File digital'
         if(!rows.length) return page(title,index?'Halaman ini sudah berubah. Buka kembali daftar terbaru.':mine?'Koleksimu masih kosong. Setelah pembelian pertama, file dan nomor pesanan akan muncul di sini.':'Belum ada file yang diterbitkan.',[index?[button('Halaman pertama',cmd)]:mine?[browse]:admin?[button('Terbitkan produk','/panduan')]:[library],[home]])
         const statuses={sent:'Terkirim',paid:'Diproses',returning:'Pengembalian diproses',refund:'Stars dikembalikan'}
         const keys=[],lines=[]
