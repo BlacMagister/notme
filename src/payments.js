@@ -1,6 +1,9 @@
+import {bayarpro,ready} from './bayarpro.js'
 import {invoice as apiqris} from './apiqris.js'
 
-export function gatewayFor(env,provider){
+export function gatewayFor(env,provider,sql){
+  if(provider==='bayarpro' && ready(env))
+    return (ref,amount)=>bayarpro(env,sql,ref,amount)
   if(provider==='apiqris' && env.APIQRIS_API_KEY)
     return (ref,amount)=>apiqris(env.APIQRIS_API_KEY,'notme-'+ref,amount)
   throw Error('Penyedia pembayaran belum tersedia')
@@ -21,6 +24,7 @@ export class Payments {
     this.env=env
     this.send=send
     this.sql=storage.sql
+    this.sql.exec('CREATE TABLE IF NOT EXISTS bp_invoice(ref TEXT PRIMARY KEY,id TEXT UNIQUE,amount INTEGER,media TEXT)')
     // Preserve the original gateway for invoices issued before the migration.
     if(!this.sql.exec('PRAGMA table_info(qris_order)').toArray().some(c=>c.name==='provider'))
       this.sql.exec("ALTER TABLE qris_order ADD COLUMN provider TEXT NOT NULL DEFAULT 'apiqris'")
@@ -33,7 +37,7 @@ export class Payments {
       SELECT ref,0 FROM qris_order WHERE state IN ('new','pending','paid')`)
   }
   async schedule(){
-    if(!this.env.APIQRIS_API_KEY) return
+    if(!this.env.APIQRIS_API_KEY && !ready(this.env)) return
     const next=this.sql.exec('SELECT min(due) AS due FROM qr_watch').toArray()[0].due
     if(next===null) return
     // Keep background lookups below the merchant request limit even during backfill.
@@ -47,7 +51,7 @@ export class Payments {
     await this.schedule()
   }
   async tick(){
-    if(!this.env.APIQRIS_API_KEY) return
+    if(!this.env.APIQRIS_API_KEY && !ready(this.env)) return
     const rows=this.sql.exec(`SELECT w.*,o.provider,o.uid,o.state,o.amount,o.total,p.name,p.qty
       FROM qr_watch w JOIN qris_order o ON o.ref=w.ref JOIN qris_item p ON p.id=o.product
       WHERE w.due<=? ORDER BY w.due LIMIT 10`,Date.now()).toArray()
@@ -55,7 +59,7 @@ export class Payments {
       let due=null,attempts=0
       try{
         if(row.state!=='paid'){
-          const bill=await gatewayFor(this.env,row.provider)('BUY-'+row.ref)
+          const bill=await gatewayFor(this.env,row.provider,this.sql)('BUY-'+row.ref)
           recordInvoice(this.sql,row.ref,bill)
           row.total=bill.total
           row.state=bill.state

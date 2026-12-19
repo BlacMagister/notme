@@ -1,7 +1,7 @@
 import {Payments,recordInvoice,gatewayFor} from './payments.js'
 import {renderQR,uploadQR} from './qr.js'
 import {addProduct,editProduct} from './product.js'
-const catalogProvider='apiqris'
+import {ready} from './bayarpro.js'
 
 const ranks=[
   {name:'Member',price:0,discount:0},
@@ -69,7 +69,7 @@ export default {
   async fetch(req,env) {
     const url = new URL(req.url)
     if(url.pathname==='/health') return env.SHOP.get(env.SHOP.idFromName('store')).fetch('https://internal/health')
-    if(url.pathname==='/') return Response.json({service:'notme',status:'ok',version:'studio6'})
+    if(url.pathname==='/') return Response.json({service:'notme',status:'ok',version:'studio7'})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -145,7 +145,7 @@ export class Shop {
     if(req.url==='https://internal/health'){
       await this.payments.schedule()
       const last=await this.payments.storage.get('qrChecked')
-      return Response.json({service:'notme',status:'ok',version:'studio6',monitor:last?'started':'ready'},
+      return Response.json({service:'notme',status:'ok',version:'studio7',gateway:ready(this.env)?'bayarpro':(this.env.BAYARPRO_API_KEY||this.env.BAYARPRO_SECRET_KEY?'incomplete':this.env.APIQRIS_API_KEY?'apiqris':'none'),monitor:last?'started':'ready'},
         {headers:{'Cache-Control':'no-store'}})
     }
     if(req.url==='https://internal/reset-draft'){
@@ -186,7 +186,9 @@ export class Shop {
     const tokenBot=this.env.BOT_TOKEN
     const payments=this.payments
     const sql=this.sql
-    const qrisKey=this.env.APIQRIS_API_KEY
+    const catalogProvider=this.env.BAYARPRO_API_KEY || this.env.BAYARPRO_SECRET_KEY ? 'bayarpro':'apiqris'
+    const blocked=catalogProvider==='bayarpro' && !ready(this.env)
+    const qrisKey=ready(this.env)||this.env.APIQRIS_API_KEY
     const busy=this.busy
     const now=Date.now()
     const checkout=n=>db('SELECT * FROM checkout WHERE uid=? AND product=?',id,n)[0]
@@ -268,16 +270,18 @@ export class Shop {
         if(!p) return say('Barang tidak tersedia.')
         return page('🛒 Rincian pesanan','<b>'+escapeHtml(p.name)+'</b>'+'\n'+p.qty+' × Rp'+p.price.toLocaleString('id-ID')+
           '\nSubtotal Rp'+(p.price*p.qty).toLocaleString('id-ID')+
-          '\n\nTagihan nyata, termasuk untuk item tes. Bayar sesuai total dengan kode unik.',
+          '\n\nTagihan nyata, termasuk untuk item tes. Bayar sesuai total yang tampil.',
           [[button('Bayar pakai QRIS','/qrbuat_'+p.id)],[button('‹ Katalog QRIS','/katalogqris')]])
       }
       const selected=cb && /^\/qrbuat_\d+$/.test(cmd)
       const checking=cb && cmd.startsWith('/qrcek_')
       if(selected||checking||(admin && (cmd==='/qris'||cmd==='/cekqris'))){
-        if(!qrisKey) return say(admin?'Atur secret APIQRIS_API_KEY di Cloudflare Workers.':'Pembayaran QRIS belum aktif.')
+        if(!qrisKey) return say(admin?'Atur BAYARPRO_API_KEY dan BAYARPRO_SECRET_KEY di Cloudflare Workers.':'Pembayaran QRIS belum aktif.')
         let amount,ref,product,order
         if(selected||checking){
           if(selected){
+            if(blocked && !db('SELECT 1 FROM qris_order WHERE uid=? AND product=? AND message=?',id,Number(cmd.split('_')[1]),cb.message.message_id).length)
+              return say(admin?'Lengkapi kedua kunci live BayarPro.':'Pembayaran baru belum aktif.')
             product=db('SELECT * FROM qris_item WHERE id=?',Number(cmd.split('_')[1]))[0]
             if(!product) return say('Barang tidak tersedia.')
             const message=cb.message.message_id
@@ -307,16 +311,18 @@ export class Shop {
           if(create && ref.startsWith('BUY-')) return say('Awalan BUY- khusus pesanan katalog.')
         }
         const controls=order?{reply_markup:{inline_keyboard:[[button('Cek pembayaran','/qrcek_'+order.ref)]]}}:{}
-        if(order && busy.has(ref)) return say('Tagihan sedang diproses.')
-        if(order) busy.add(ref)
+        const provider=order?.provider ?? (db('SELECT 1 FROM bp_invoice WHERE ref=?',ref).length?'bayarpro':
+          amount!==undefined?catalogProvider:'apiqris')
+        if(busy.has(ref)) return say('Tagihan sedang diproses.')
+        busy.add(ref)
         let bill
         try {
-          const invoice=gatewayFor(payments.env,order?.provider ?? 'apiqris')
+          const invoice=gatewayFor(payments.env,provider,sql)
           try {
             bill=await invoice(ref,amount)
           } catch(error){
             // An interrupted POST may already have created the invoice.
-            if(!order || amount===undefined || [400,401,402,403,429].includes(error.status)) throw error
+            if(provider==='bayarpro' || !order || amount===undefined || [400,401,402,403,429].includes(error.status)) throw error
             bill=await invoice(ref).catch(()=>{throw error})
           }
           if(order){
@@ -324,7 +330,7 @@ export class Shop {
             await payments.track(order.ref,bill.state==='paid'?1000:15000)
           }
         } catch(error){
-          const reason={
+          const reason=provider==='bayarpro'?'Periksa kredensial dan transaksi di dasbor BayarPro.':{
             400:'Periksa nominal dan ID pesanan.',
             401:'Periksa secret APIQRIS_API_KEY.',
             402:'Isi saldo biaya layanan APIQRIS.',
@@ -334,7 +340,7 @@ export class Shop {
           const detail=admin?'\n'+(reason||'Periksa tagihan di dasbor APIQRIS.')+
             (error.status?' (HTTP '+error.status+')':''):'\nHubungi admin jika kendala berlanjut.'
           return say('Tagihan belum bisa diverifikasi. Jangan bayar dulu.\n'+ref+detail,controls)
-        } finally { if(order) busy.delete(ref) }
+        } finally { busy.delete(ref) }
         const caption=[
           bill.state==='pending'?'💳 Total bayar  ·  Rp'+bill.total.toLocaleString('id-ID'):
             bill.status+'  ·  Rp'+bill.total.toLocaleString('id-ID'),
@@ -375,7 +381,7 @@ export class Shop {
         const r=db("SELECT count(*) total,coalesce(sum(coalesce(stars,price)),0) gross,coalesce(sum(coalesce(stars,price)-coalesce(cost,0)),0) margin FROM sale LEFT JOIN amount USING(charge) LEFT JOIN item ON product=item.id WHERE state='sent'")[0]
         const count=db('SELECT count(*) n FROM item WHERE active=1')[0].n
         const packages=db('SELECT count(*) n FROM qris_item')[0].n
-        return page('⚙️ Ruang admin','<b>Etalase toko</b>\n📦  '+packages+' paket QRIS     📁  '+count+' file aktif\n\n<blockquote><b>Transaksi Stars · '+r.total+' selesai</b>\nOmzet   '+r.gross+' ⭐\nMargin sebelum biaya   '+r.margin+' ⭐</blockquote>\n\n'+(qrisKey?'🟢 QRIS dikonfigurasi':'🟠 QRIS · Atur APIQRIS_API_KEY')+'\n'+(enabled?'🟢 Stars aktif':'🟠 Stars · Atur SUPPORT'),[[addProduct],[button('📦 Katalog QRIS','/katalogqris'),browse],[button('Panduan file','/panduan'),home]])
+        return page('⚙️ Ruang admin','<b>Etalase toko</b>\n📦  '+packages+' paket QRIS     📁  '+count+' file aktif\n\n<blockquote><b>Transaksi Stars · '+r.total+' selesai</b>\nOmzet   '+r.gross+' ⭐\nMargin sebelum biaya   '+r.margin+' ⭐</blockquote>\n\n'+(blocked?'🟠 Lengkapi kunci live BayarPro':qrisKey?'🟢 QRIS · '+(catalogProvider==='bayarpro'?'BayarPro':'APIQRIS'):'🟠 QRIS · Atur kunci BayarPro')+'\n'+(enabled?'🟢 Stars aktif':'🟠 Stars · Atur SUPPORT'),[[addProduct],[button('📦 Katalog QRIS','/katalogqris'),browse],[button('Panduan file','/panduan'),home]])
 
       }
       if(admin&&cmd==='/panduan') return page('KELOLA PRODUK','<b>Terbitkan file</b>\nKirim dokumen dengan keterangan berisi harga, modal dalam Stars, lalu judul. Ketuk contoh untuk menyalin.\n\n<code>/jual 25 10 Panduan PDF</code>\n\n<b>Tarik dari katalog</b>\nLihat nomor produk di halaman detail. Untuk produk #1, kirim <code>/hapus 1</code>. Pembeli lama tetap bisa mengunduhnya.',[[button('‹ Ruang admin','/admin'),home]])

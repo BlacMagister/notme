@@ -32,3 +32,14 @@ Kirim /start setelah memperbarui Worker untuk memuat ulang keyboard. Akun ADMIN_
 Worker memeriksa pesanan katalog tertunda sekitar setiap 15 detik dalam kondisi normal. Pemeriksaan memakai GET berdasarkan referensi pesanan, memvalidasi nominal dan total, kemudian mengirim konfirmasi kepada pembeli dan admin. Riwayat tersedia di Pesanan saya. Jika pembeli adalah admin, hanya satu pesan dikirim.
 
 Setelah memperbarui dari versi lama, akses /health untuk menjadwalkan pemeriksaan pesanan terdahulu. Tidak perlu callback atau private key. Tagihan admin manual dan penyerahan barang di luar Telegram tetap terpisah.
+
+### BayarPro · studio7
+
+Simpan pasangan **live** di Cloudflare Workers → telegram404 → Settings → Variables and Secrets. Gunakan tipe Secret untuk kedua nilai berikut dan terapkan bersamaan.
+
+- `BAYARPRO_API_KEY` (awalan `bp_live_`)
+- `BAYARPRO_SECRET_KEY`
+
+Tanpa kedua variabel, tagihan baru tetap menggunakan APIQRIS. Konfigurasi BayarPro yang tidak lengkap atau sandbox menonaktifkan pembuatan tagihan baru. Pertahankan APIQRIS_API_KEY untuk tagihan lama. Menu Admin dan /health menunjukkan penyedia terpilih, bukan hasil autentikasi.
+
+Bot membuat QRIS melalui POST /api/v1/payment/create. Simpan reference_id untuk POST /api/v1/payment/status. Status SUCCESS memerlukan kecocokan ID dan nominal bruto. Biaya merchant tidak dikurangkan dari nominal pembeli. Tidak diperlukan callback. Jika koneksi terputus sebelum reference_id diterima, cek merchant_ref_id di dasbor sebelum membuat tagihan baru. Gunakan ID unik untuk tagihan manual di kedua layanan.
