@@ -27,7 +27,7 @@ test('checkout BayarPro, QR Telegram, cek ulang dan alarm SUCCESS',async t=>{
   assert.equal(calls[0].headers['X-Api-Key'],env.BAYARPRO_API_KEY)
   assert.equal(calls[0].headers['X-Secret-Key'],env.BAYARPRO_SECRET_KEY)
   assert.match(merchant,/^notme-BUY-/)
-  assert.deepEqual(calls[0].body,{payment_channel:'QRIS',amount:1000,merchant_ref_id:merchant})
+  assert.deepEqual(calls[0].body,{payment_channel:'QRIS',amount:1000,merchant_ref_id:merchant,customer_name:'Pembeli Telegram'})
   assert.match(sent.at(-1).get('caption'),/Rp1.000/)
   assert.equal(sent.at(-1).get('photo').type,'image/png')
   status='SUCCESS'

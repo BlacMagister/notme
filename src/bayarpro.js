@@ -18,8 +18,16 @@ async function request(env,path,body){
       'X-Api-Key':env.BAYARPRO_API_KEY.trim(),'X-Secret-Key':env.BAYARPRO_SECRET_KEY.trim()},
     body:JSON.stringify(body)
   })
-  if(!response.ok) throw Object.assign(Error('BayarPro'),{status:response.status})
-  const result=await response.json()
+  const result=await response.json().catch(()=>null)
+  if(!response.ok || !result?.success){
+    const message=[result?.message,result?.error?.message,typeof result?.error==='string'?result.error:null,
+      ...Object.values(result?.errors||{}).flat()].filter(x=>typeof x==='string').join(' ')
+    const safe=message.split(env.BAYARPRO_API_KEY.trim()).join('[disembunyikan]')
+      .split(env.BAYARPRO_SECRET_KEY.trim()).join('[disembunyikan]')
+      .replace(/https?:\/\/\S+|[\w.-]+@[\w.-]+|[\w-]{28,}/gi,'[disembunyikan]')
+      .replace(/[\r\n]+/g,' ').slice(0,220)
+    throw Object.assign(Error('BayarPro'),{status:response.status,detail:safe})
+  }
   if(result.success!==true || !result.data) throw Error('Respons BayarPro tidak valid')
   return result.data
 }
@@ -42,7 +50,7 @@ export async function bayarpro(env,sql,ref,amount){
     data=await request(env,'status',{reference_id:saved.id})
   }else{
     if(amount===undefined) throw Object.assign(Error('Referensi belum tersedia'),{status:404})
-    data=await request(env,'create',{payment_channel:'QRIS',amount,merchant_ref_id:merchant})
+    data=await request(env,'create',{payment_channel:'QRIS',amount,merchant_ref_id:merchant,customer_name:'Pembeli Telegram'})
   }
   const id=data.reference_id
   const expected=saved?.amount ?? amount

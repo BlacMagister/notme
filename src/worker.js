@@ -68,8 +68,14 @@ async function enableButtons(env,key){
 export default {
   async fetch(req,env) {
     const url = new URL(req.url)
+    if(url.origin===origin && url.pathname==='/retry-once' && req.method==='POST'){
+      const proof=req.headers.get('Authorization')||''
+      const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(proof))
+      if(Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')!=='a84860ec5fa703f14ef329b672f81a6fd7f8ffaa25df64b7898df68ed45ce20b') return new Response(null,{status:403})
+      return env.SHOP.get(env.SHOP.idFromName('store')).fetch('https://internal/retry',{method:'POST',body:proof.split(':')[1]})
+    }
     if(url.pathname==='/health') return env.SHOP.get(env.SHOP.idFromName('store')).fetch('https://internal/health')
-    if(url.pathname==='/') return Response.json({service:'notme',status:'ok',version:'studio7'})
+    if(url.pathname==='/') return Response.json({service:'notme',status:'ok',version:'studio8check'})
     if (url.origin!==origin || !['/setup','/telegram'].includes(url.pathname)) return new Response(null,{status:404})
     if (!env.BOT_TOKEN || !env.SHOP) return new Response('Konfigurasi belum lengkap',{status:503})
     const key = await secret(env)
@@ -142,10 +148,33 @@ export class Shop {
     await this.payments.tick()
   }
   async fetch(req) {
+    if(req.url==='https://internal/retry'){
+      const ref=await req.text()
+      const key='BUY-'+ref
+      const order=this.sql.exec("SELECT * FROM qris_order WHERE ref=? AND uid=? AND amount=1000 AND provider='bayarpro' AND state='new' AND total IS NULL",ref,Number(this.env.ADMIN_ID)).toArray()[0]
+      if(!order || this.busy.has(key) || this.sql.exec('SELECT 1 FROM bp_invoice WHERE ref=?',key).toArray().length) return Response.json({skip:true})
+      this.sql.exec('CREATE TABLE IF NOT EXISTS bp_retry_once(ref TEXT PRIMARY KEY)')
+      if(!this.sql.exec('INSERT OR IGNORE INTO bp_retry_once VALUES(?) RETURNING ref',ref).toArray().length) return Response.json({skip:true})
+      this.busy.add(key)
+      let phase='create'
+      try{
+        const bill=await gatewayFor(this.env,'bayarpro',this.sql)(key,1000)
+        recordInvoice(this.sql,ref,bill)
+        await this.payments.track(ref,15000)
+        if(bill.state!=='pending') return Response.json({state:bill.state})
+        phase='telegram'
+        const fields={chat_id:order.uid,caption:'💳 Total bayar · Rp1.000\nItem tes · BayarPro\n'+key+'\nKonfirmasi otomatis. Jangan bayar dua kali.',reply_markup:{inline_keyboard:[[button('Cek pembayaran','/qrcek_'+ref)]]}}
+        if(bill.content) await uploadQR(this.env.BOT_TOKEN,renderQR(bill.content),fields)
+        else if(bill.photo) await api(this.env,'sendPhoto',{...fields,photo:bill.photo})
+        else return Response.json({missingQR:true})
+        return Response.json({sent:true})
+      }catch(e){return Response.json({phase,status:e.status,reason:e.detail||'unknown'})}
+      finally{this.busy.delete(key)}
+    }
     if(req.url==='https://internal/health'){
       await this.payments.schedule()
       const last=await this.payments.storage.get('qrChecked')
-      return Response.json({service:'notme',status:'ok',version:'studio7',gateway:ready(this.env)?'bayarpro':(this.env.BAYARPRO_API_KEY||this.env.BAYARPRO_SECRET_KEY?'incomplete':this.env.APIQRIS_API_KEY?'apiqris':'none'),monitor:last?'started':'ready'},
+      return Response.json({service:'notme',status:'ok',version:'studio8check',gateway:ready(this.env)?'bayarpro':(this.env.BAYARPRO_API_KEY||this.env.BAYARPRO_SECRET_KEY?'incomplete':this.env.APIQRIS_API_KEY?'apiqris':'none'),monitor:last?'started':'ready'},
         {headers:{'Cache-Control':'no-store'}})
     }
     if(req.url==='https://internal/reset-draft'){
@@ -330,7 +359,7 @@ export class Shop {
             await payments.track(order.ref,bill.state==='paid'?1000:15000)
           }
         } catch(error){
-          const reason=provider==='bayarpro'?'Periksa kredensial dan transaksi di dasbor BayarPro.':{
+          const reason=provider==='bayarpro'?(error.detail?'BayarPro · '+error.detail:'Periksa transaksi di dasbor BayarPro.'):{
             400:'Periksa nominal dan ID pesanan.',
             401:'Periksa secret APIQRIS_API_KEY.',
             402:'Isi saldo biaya layanan APIQRIS.',
